@@ -52,3 +52,10 @@ Thumbs.db
 
 # Test repos
 practicee/
+
+# Debug/test scripts (contain hardcoded tokens or are one-off utilities)
+web/get-repo-webhooks.js
+web/get-open-prs.js
+web/test-db-logs.js
+web/test-fetch-pr-files.js
+web/trigger-pr21.js
