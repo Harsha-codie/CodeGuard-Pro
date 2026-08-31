@@ -1,894 +1,494 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
+import Link from 'next/link';
+import {
+  ShieldCheck, Plus, Library, Pencil, Trash2,
+  X, Check, ChevronDown, Filter, AlertCircle,
+  FolderGit2
+} from 'lucide-react';
 
-// Icons - Larger sizes
-const Icons = {
-    edit: (
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
-            <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
-        </svg>
-    ),
-    delete: (
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <polyline points="3 6 5 6 21 6"/>
-            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
-        </svg>
-    ),
-    close: (
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
-        </svg>
-    ),
-    check: (
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <polyline points="20 6 9 17 4 12"/>
-        </svg>
-    ),
-    plus: (
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M12 5v14"/><path d="M5 12h14"/>
-        </svg>
-    ),
-    template: (
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
-            <line x1="3" y1="9" x2="21" y2="9"/>
-            <line x1="9" y1="21" x2="9" y2="9"/>
-        </svg>
-    )
-};
-
-export default function RulesPage() {
-    const searchParams = useSearchParams();
-    const [rules, setRules] = useState([]);
-    const [loading, setLoading] = useState(true);
-    const [error, setError] = useState('');
-    const [projects, setProjects] = useState([]);
-    const [selectedProject, setSelectedProject] = useState(null);
-    const [editingRule, setEditingRule] = useState(null);
-    const [showTemplateModal, setShowTemplateModal] = useState(false);
-    const [pendingTemplates, setPendingTemplates] = useState([]);
-    const [savingTemplates, setSavingTemplates] = useState(false);
-
-    // Check for templates from localStorage on mount
-    useEffect(() => {
-        const fromTemplates = searchParams.get('fromTemplates');
-        if (fromTemplates === 'true') {
-            const storedTemplates = localStorage.getItem('selectedTemplates');
-            if (storedTemplates) {
-                try {
-                    const templateIds = JSON.parse(storedTemplates);
-                    if (templateIds.length > 0) {
-                        fetchTemplatesById(templateIds);
-                    }
-                } catch (e) {
-                    console.error('Error parsing templates:', e);
-                }
-                // Clear after reading
-                localStorage.removeItem('selectedTemplates');
-            }
-        }
-    }, [searchParams]);
-
-    // Fetch templates by IDs and show modal
-    const fetchTemplatesById = async (templateIds) => {
-        try {
-            const res = await fetch('/api/rules/templates?format=abstract');
-            const data = await res.json();
-            if (data.success) {
-                const selectedRules = data.rules.filter(r => templateIds.includes(r.id));
-                if (selectedRules.length > 0) {
-                    setPendingTemplates(selectedRules);
-                    setShowTemplateModal(true);
-                }
-            }
-        } catch (err) {
-            console.error('Error fetching templates:', err);
-        }
-    };
-
-    // Fetch projects
-    useEffect(() => {
-        fetchProjects();
-    }, []);
-
-    // Fetch rules when project changes
-    useEffect(() => {
-        if (selectedProject) {
-            fetchRules();
-        }
-    }, [selectedProject]);
-
-    const fetchProjects = async () => {
-        try {
-            const res = await fetch('/api/projects');
-            const data = await res.json();
-            if (data.success && data.projects?.length > 0) {
-                setProjects(data.projects);
-                setSelectedProject(data.projects[0].id);
-            } else {
-                setProjects([]);
-                setLoading(false);
-            }
-        } catch (err) {
-            console.error('Error fetching projects:', err);
-            setLoading(false);
-        }
-    };
-
-    const fetchRules = async () => {
-        setLoading(true);
-        try {
-            const res = await fetch(`/api/rules?projectId=${selectedProject}`);
-            const data = await res.json();
-            if (data.success) {
-                setRules(data.rules);
-            }
-        } catch (err) {
-            console.error('Error fetching rules:', err);
-        } finally {
-            setLoading(false);
-        }
-    };
-
-    const handleSaveTemplates = async () => {
-        if (!selectedProject || pendingTemplates.length === 0) return;
-        
-        setSavingTemplates(true);
-        try {
-            const rulesToCreate = pendingTemplates.map(t => ({
-                description: t.description,
-                displayName: t.displayName,
-                name: t.name,
-                language: 'javascript',
-                severity: t.severity,
-                treeSitterQuery: '',
-                aiExplanation: `From template: ${t.name} (${t.patternType})`
-            }));
-
-            const res = await fetch('/api/rules', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    projectId: selectedProject,
-                    rules: rulesToCreate
-                })
-            });
-
-            const data = await res.json();
-            if (data.success) {
-                setShowTemplateModal(false);
-                setPendingTemplates([]);
-                fetchRules();
-            } else {
-                alert('Failed to save rules: ' + data.error);
-            }
-        } catch (err) {
-            alert('Error saving rules');
-        } finally {
-            setSavingTemplates(false);
-        }
-    };
-
-    const handleUpdateRule = async (updatedRule) => {
-        try {
-            const res = await fetch('/api/rules', {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(updatedRule)
-            });
-
-            const data = await res.json();
-            if (data.success) {
-                setRules(rules.map(r => r.id === updatedRule.id ? data.rule : r));
-                setEditingRule(null);
-            } else {
-                alert('Failed to update rule: ' + data.error);
-            }
-        } catch (err) {
-            alert('Error updating rule');
-        }
-    };
-
-    const handleDeleteRule = async (ruleId) => {
-        if (!confirm('Are you sure you want to delete this rule?')) return;
-        
-        try {
-            const res = await fetch(`/api/rules?id=${ruleId}`, { method: 'DELETE' });
-            const data = await res.json();
-            if (data.success) {
-                setRules(rules.filter(r => r.id !== ruleId));
-            }
-        } catch (err) {
-            alert('Error deleting rule');
-        }
-    };
-
-    const handleToggleActive = async (rule) => {
-        await handleUpdateRule({ id: rule.id, isActive: !rule.isActive });
-    };
-
-    if (!loading && projects.length === 0) {
-        return (
-            <div style={{ 
-                textAlign: 'center', 
-                padding: '80px 20px',
-                animation: 'fadeInUp 0.5s ease-out',
-            }}>
-                <div style={{
-                    width: '80px',
-                    height: '80px',
-                    borderRadius: '50%',
-                    background: 'var(--bg-tertiary)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    margin: '0 auto 24px',
-                    fontSize: '2.5rem',
-                }}>📁</div>
-                <h2 style={{ fontSize: '1.75rem', fontWeight: '600', marginBottom: '16px' }}>No Projects Found</h2>
-                <p style={{ fontSize: '1.125rem', color: 'var(--text-muted)', marginBottom: '32px', maxWidth: '400px', margin: '0 auto 32px' }}>
-                    Connect a GitHub repository first to start adding compliance rules.
-                </p>
-                <a href="/projects" className="btn btn-primary" style={{ 
-                    padding: '16px 32px', 
-                    fontSize: '1.0625rem',
-                    background: 'linear-gradient(135deg, #8b5cf6 0%, #a78bfa 100%)',
-                }}>Go to Projects</a>
-                
-                <style jsx>{`
-                    @keyframes fadeInUp { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: translateY(0); } }
-                `}</style>
-            </div>
-        );
-    }
-
-    return (
-        <div style={{ maxWidth: '1400px' }}>
-            <div style={{ 
-                display: 'flex', 
-                justifyContent: 'space-between', 
-                alignItems: 'flex-start', 
-                marginBottom: '40px',
-                animation: 'fadeInUp 0.5s ease-out',
-            }}>
-                <div style={{ display: 'flex', alignItems: 'flex-start', gap: '16px' }}>
-                    <div style={{
-                        width: '56px',
-                        height: '56px',
-                        borderRadius: '14px',
-                        background: 'linear-gradient(135deg, rgba(139, 92, 246, 0.2), rgba(139, 92, 246, 0.1))',
-                        border: '1px solid rgba(139, 92, 246, 0.3)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        color: '#8b5cf6',
-                        flexShrink: 0,
-                    }}>
-                        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-                            <path d="m9 12 2 2 4-4"/>
-                        </svg>
-                    </div>
-                    <div>
-                        <h1 style={{ 
-                            fontSize: '2.5rem', 
-                            fontWeight: '700', 
-                            marginBottom: '12px',
-                            letterSpacing: '-0.02em',
-                            background: 'linear-gradient(135deg, var(--text-primary) 0%, #8b5cf6 100%)',
-                            WebkitBackgroundClip: 'text',
-                            WebkitTextFillColor: 'transparent',
-                        }}>Compliance Rules</h1>
-                        <p style={{ fontSize: '1.125rem', color: 'var(--text-secondary)', maxWidth: '500px' }}>
-                            Define rules in plain English. AI will convert them to enforcement logic.
-                        </p>
-                    </div>
-                </div>
-                <div style={{ display: 'flex', gap: '16px' }}>
-                    <a href="/rules/templates" className="btn btn-secondary" style={{ 
-                        display: 'flex', 
-                        alignItems: 'center', 
-                        gap: '10px',
-                        padding: '14px 24px',
-                        fontSize: '1rem',
-                        fontWeight: '600',
-                    }}>
-                        {Icons.template} Browse Templates
-                    </a>
-                    <a href="/rules/new" className="btn btn-primary" style={{ 
-                        display: 'flex', 
-                        alignItems: 'center', 
-                        gap: '10px',
-                        padding: '14px 28px',
-                        fontSize: '1rem',
-                        fontWeight: '600',
-                        background: 'linear-gradient(135deg, #8b5cf6 0%, #a78bfa 100%)',
-                        boxShadow: '0 4px 14px rgba(139, 92, 246, 0.35)',
-                    }}>
-                        {Icons.plus} Add New Rule
-                    </a>
-                </div>
-            </div>
-
-            {projects.length > 1 && (
-                <div style={{ marginBottom: '28px' }}>
-                    <label style={{ display: 'block', marginBottom: '10px', fontSize: '1rem', fontWeight: '600' }}>Select Project</label>
-                    <select
-                        value={selectedProject || ''}
-                        onChange={(e) => setSelectedProject(e.target.value)}
-                        style={{ 
-                            padding: '14px 20px', 
-                            borderRadius: '10px', 
-                            border: '1px solid var(--border-color)', 
-                            background: 'var(--bg-card)', 
-                            color: 'var(--text-primary)', 
-                            fontSize: '1rem', 
-                            minWidth: '300px',
-                            cursor: 'pointer',
-                        }}
-                    >
-                        {projects.map(p => (
-                            <option key={p.id} value={p.id}>{p.repoOwner}/{p.repoName}</option>
-                        ))}
-                    </select>
-                </div>
-            )}
-
-            {loading && (
-                <div style={{ textAlign: 'center', padding: '60px' }}>
-                    <div style={{ width: '48px', height: '48px', border: '3px solid var(--border-color)', borderTopColor: 'var(--accent-primary)', borderRadius: '50%', animation: 'spin 1s linear infinite', margin: '0 auto 20px' }} />
-                    <p style={{ fontSize: '1.0625rem', color: 'var(--text-muted)' }}>Loading rules...</p>
-                </div>
-            )}
-
-            {!loading && rules.length === 0 ? (
-                <div className="card" style={{ 
-                    textAlign: 'center', 
-                    padding: '64px 40px',
-                    background: 'linear-gradient(145deg, var(--bg-card) 0%, var(--bg-tertiary) 100%)',
-                    border: '1px dashed var(--border-color)',
-                }}>
-                    <div style={{
-                        width: '80px',
-                        height: '80px',
-                        borderRadius: '50%',
-                        background: 'var(--bg-tertiary)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        margin: '0 auto 24px',
-                        fontSize: '2.5rem',
-                    }}>⚖️</div>
-                    <h3 style={{ fontSize: '1.5rem', fontWeight: '600', marginBottom: '12px' }}>No rules yet</h3>
-                    <p style={{ fontSize: '1.0625rem', color: 'var(--text-muted)', marginBottom: '32px', maxWidth: '400px', margin: '0 auto 32px' }}>
-                        Start by adding rules from templates or creating custom ones.
-                    </p>
-                    <div style={{ display: 'flex', gap: '16px', justifyContent: 'center' }}>
-                        <a href="/rules/templates" className="btn btn-primary" style={{ 
-                            padding: '14px 28px', 
-                            fontSize: '1rem',
-                            background: 'linear-gradient(135deg, #8b5cf6 0%, #a78bfa 100%)',
-                        }}>Browse Templates</a>
-                        <a href="/rules/new" className="btn btn-secondary" style={{ padding: '14px 28px', fontSize: '1rem' }}>Create Custom Rule</a>
-                    </div>
-                </div>
-            ) : !loading && (
-                <div className="card" style={{ padding: '24px' }}>
-                    <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-                        <thead>
-                            <tr style={{ borderBottom: '1px solid var(--border-color)', textAlign: 'left' }}>
-                                <th style={{ padding: '16px 0', color: 'var(--text-muted)', fontWeight: '600', fontSize: '0.875rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Rule Description</th>
-                                <th style={{ padding: '16px 0', color: 'var(--text-muted)', fontWeight: '600', fontSize: '0.875rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Language</th>
-                                <th style={{ padding: '16px 0', color: 'var(--text-muted)', fontWeight: '600', fontSize: '0.875rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Severity</th>
-                                <th style={{ padding: '16px 0', color: 'var(--text-muted)', fontWeight: '600', fontSize: '0.875rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Status</th>
-                                <th style={{ padding: '16px 0', color: 'var(--text-muted)', fontWeight: '600', fontSize: '0.875rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Actions</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {rules.map((rule) => (
-                                <RuleRow 
-                                    key={rule.id} 
-                                    rule={rule} 
-                                    onEdit={() => setEditingRule(rule)}
-                                    onDelete={() => handleDeleteRule(rule.id)}
-                                    onToggleActive={() => handleToggleActive(rule)}
-                                />
-                            ))}
-                        </tbody>
-                    </table>
-                </div>
-            )}
-
-            {editingRule && <EditRuleModal rule={editingRule} onClose={() => setEditingRule(null)} onSave={handleUpdateRule} />}
-            {showTemplateModal && <TemplateImportModal templates={pendingTemplates} projects={projects} selectedProject={selectedProject} onProjectChange={setSelectedProject} onClose={() => { setShowTemplateModal(false); setPendingTemplates([]); }} onSave={handleSaveTemplates} saving={savingTemplates} />}
-
-            <style jsx>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
-        </div>
-    );
+function SevBadge({ severity }) {
+  const map = {
+    CRITICAL: { cls: 'badge-danger',  label: 'Critical' },
+    WARNING:  { cls: 'badge-warning', label: 'Warning'  },
+    INFO:     { cls: 'badge-info',    label: 'Info'     },
+  };
+  const { cls, label } = map[severity] || map.WARNING;
+  return <span className={`badge ${cls}`}>{label}</span>;
 }
 
-function RuleRow({ rule, onEdit, onDelete, onToggleActive }) {
-    const severityColors = { WARNING: '#f59e0b', CRITICAL: '#ef4444' };
-
-    return (
-        <tr style={{ borderBottom: '1px solid var(--border-color)' }}>
-            <td style={{ padding: '16px 0', fontSize: '0.875rem', maxWidth: '400px' }}>{rule.description}</td>
-            <td style={{ padding: '16px 0' }}>
-                <span style={{ padding: '4px 10px', borderRadius: '6px', fontSize: '0.75rem', background: 'var(--bg-tertiary)', color: 'var(--text-secondary)' }}>{rule.language}</span>
-            </td>
-            <td style={{ padding: '16px 0' }}>
-                <span style={{ padding: '4px 10px', borderRadius: '9999px', fontSize: '0.75rem', fontWeight: '500', background: `${severityColors[rule.severity]}20`, color: severityColors[rule.severity] }}>{rule.severity}</span>
-            </td>
-            <td style={{ padding: '16px 0' }}>
-                <button onClick={onToggleActive} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.75rem', color: rule.isActive ? '#10b981' : 'var(--text-muted)', background: 'none', border: 'none', cursor: 'pointer', padding: '4px 8px', borderRadius: '4px' }}>
-                    <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: rule.isActive ? '#10b981' : 'var(--text-muted)' }} />
-                    {rule.isActive ? 'Active' : 'Disabled'}
-                </button>
-            </td>
-            <td style={{ padding: '16px 0' }}>
-                <div style={{ display: 'flex', gap: '8px' }}>
-                    <button onClick={onEdit} className="btn btn-secondary" style={{ padding: '6px 12px', fontSize: '0.75rem', display: 'flex', alignItems: 'center', gap: '4px' }}>{Icons.edit} Edit</button>
-                    <button onClick={onDelete} style={{ padding: '6px 12px', fontSize: '0.75rem', display: 'flex', alignItems: 'center', gap: '4px', background: 'rgba(239, 68, 68, 0.1)', color: '#ef4444', border: '1px solid rgba(239, 68, 68, 0.3)', borderRadius: '6px', cursor: 'pointer' }}>{Icons.delete}</button>
-                </div>
-            </td>
-        </tr>
-    );
+function ActiveToggle({ isActive, onChange }) {
+  return (
+    <button
+      type="button"
+      onClick={onChange}
+      aria-pressed={isActive}
+      className="hover-lift"
+      style={{
+        display: 'inline-flex', alignItems: 'center', gap: 6,
+        padding: '4px 10px', borderRadius: 'var(--radius-full)',
+        fontSize: '0.6875rem', fontWeight: 600, cursor: 'pointer',
+        border: `1px solid ${isActive ? 'rgba(16, 185, 129, 0.35)' : 'var(--border)'}`,
+        background: isActive ? 'linear-gradient(180deg, rgba(16, 185, 129, 0.16) 0%, rgba(16, 185, 129, 0.04) 100%)' : 'var(--bg-elevated)',
+        color: isActive ? '#34d399' : 'var(--text-muted)',
+        boxShadow: isActive ? '0 0 10px rgba(16, 185, 129, 0.2)' : 'none',
+        transition: 'all 150ms cubic-bezier(0.16, 1, 0.3, 1)',
+      }}
+    >
+      <span style={{
+        width: 6, height: 6, borderRadius: '50%',
+        background: isActive ? '#10b981' : 'var(--text-muted)',
+        boxShadow: isActive ? '0 0 6px #10b981' : 'none',
+        transition: 'background 150ms ease',
+      }} aria-hidden="true" />
+      {isActive ? 'Active' : 'Disabled'}
+    </button>
+  );
 }
 
 function EditRuleModal({ rule, onClose, onSave }) {
-    const [formData, setFormData] = useState({ 
-        id: rule.id, 
-        description: rule.description, 
-        language: rule.language, 
-        severity: rule.severity, 
-        treeSitterQuery: rule.treeSitterQuery || '', 
-        isActive: rule.isActive 
-    });
-    const [saving, setSaving] = useState(false);
+  const [formData, setFormData] = useState({
+    id: rule.id,
+    description: rule.description,
+    language: rule.language || 'javascript',
+    severity: rule.severity || 'WARNING',
+    treeSitterQuery: rule.treeSitterQuery || '',
+    isActive: rule.isActive,
+  });
+  const [saving, setSaving] = useState(false);
 
-    const handleSubmit = async (e) => { 
-        e.preventDefault(); 
-        setSaving(true); 
-        await onSave(formData); 
-        setSaving(false); 
-    };
+  useEffect(() => {
+    const handler = (e) => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', handler);
+    return () => document.removeEventListener('keydown', handler);
+  }, [onClose]);
 
-    // Input styling for consistency
-    const inputStyle = {
-        width: '100%',
-        padding: '12px 14px',
-        borderRadius: '8px',
-        border: '1px solid rgba(255, 255, 255, 0.15)',
-        background: 'rgba(0, 0, 0, 0.4)',
-        color: '#ffffff',
-        fontSize: '0.9375rem',
-        outline: 'none',
-        transition: 'border-color 0.2s ease',
-    };
+  async function handleSubmit(e) {
+    e.preventDefault();
+    setSaving(true);
+    await onSave(formData);
+    setSaving(false);
+  }
 
-    const selectStyle = {
-        ...inputStyle,
-        cursor: 'pointer',
-        appearance: 'none',
-        backgroundImage: `url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 20 20'%3e%3cpath stroke='%239ca3af' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5' d='M6 8l4 4 4-4'/%3e%3c/svg%3e")`,
-        backgroundPosition: 'right 12px center',
-        backgroundRepeat: 'no-repeat',
-        backgroundSize: '20px',
-        paddingRight: '40px',
-    };
-
-    const labelStyle = {
-        display: 'block',
-        marginBottom: '8px',
-        fontWeight: '500',
-        fontSize: '0.9375rem',
-        color: 'rgba(255, 255, 255, 0.9)',
-    };
-
-    return (
-        <div style={{ 
-            position: 'fixed', 
-            top: 0, 
-            left: 0, 
-            right: 0, 
-            bottom: 0, 
-            background: 'rgba(0, 0, 0, 0.8)', 
-            backdropFilter: 'blur(4px)',
-            display: 'flex', 
-            alignItems: 'center', 
-            justifyContent: 'center', 
-            zIndex: 1000 
-        }}>
-            <div style={{ 
-                background: '#1a1a2e', 
-                borderRadius: '16px', 
-                padding: '28px', 
-                width: '560px', 
-                maxWidth: '90vw', 
-                maxHeight: '90vh', 
-                overflow: 'auto',
-                border: '1px solid rgba(255, 255, 255, 0.1)',
-                boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.5)',
-            }}>
-                {/* Header */}
-                <div style={{ 
-                    display: 'flex', 
-                    justifyContent: 'space-between', 
-                    alignItems: 'center', 
-                    marginBottom: '28px',
-                    paddingBottom: '20px',
-                    borderBottom: '1px solid rgba(255, 255, 255, 0.1)',
-                }}>
-                    <h2 style={{ margin: 0, fontSize: '1.5rem', fontWeight: '600', color: '#ffffff' }}>Edit Rule</h2>
-                    <button 
-                        onClick={onClose} 
-                        style={{ 
-                            background: 'rgba(255, 255, 255, 0.1)', 
-                            border: 'none', 
-                            cursor: 'pointer', 
-                            color: 'rgba(255, 255, 255, 0.6)',
-                            padding: '8px',
-                            borderRadius: '8px',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            transition: 'all 0.2s ease',
-                        }}
-                        onMouseOver={(e) => e.currentTarget.style.background = 'rgba(255, 255, 255, 0.15)'}
-                        onMouseOut={(e) => e.currentTarget.style.background = 'rgba(255, 255, 255, 0.1)'}
-                    >
-                        {Icons.close}
-                    </button>
-                </div>
-
-                <form onSubmit={handleSubmit}>
-                    {/* Description */}
-                    <div style={{ marginBottom: '24px' }}>
-                        <label style={labelStyle}>Description</label>
-                        <textarea 
-                            value={formData.description} 
-                            onChange={(e) => setFormData({ ...formData, description: e.target.value })} 
-                            rows={3} 
-                            style={{ 
-                                ...inputStyle,
-                                resize: 'vertical',
-                                minHeight: '80px',
-                            }} 
-                        />
-                    </div>
-
-                    {/* Language & Severity Grid */}
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px', marginBottom: '24px' }}>
-                        <div>
-                            <label style={labelStyle}>Language</label>
-                            <select 
-                                value={formData.language} 
-                                onChange={(e) => setFormData({ ...formData, language: e.target.value })} 
-                                style={selectStyle}
-                            >
-                                <option value="javascript" style={{ background: '#1a1a2e', color: '#ffffff' }}>JavaScript</option>
-                                <option value="typescript" style={{ background: '#1a1a2e', color: '#ffffff' }}>TypeScript</option>
-                                <option value="python" style={{ background: '#1a1a2e', color: '#ffffff' }}>Python</option>
-                                <option value="java" style={{ background: '#1a1a2e', color: '#ffffff' }}>Java</option>
-                            </select>
-                        </div>
-                        <div>
-                            <label style={labelStyle}>Severity</label>
-                            <select 
-                                value={formData.severity} 
-                                onChange={(e) => setFormData({ ...formData, severity: e.target.value })} 
-                                style={selectStyle}
-                            >
-                                <option value="WARNING" style={{ background: '#1a1a2e', color: '#ffffff' }}>Warning</option>
-                                <option value="CRITICAL" style={{ background: '#1a1a2e', color: '#ffffff' }}>Critical</option>
-                            </select>
-                        </div>
-                    </div>
-
-                    {/* Tree-sitter Query */}
-                    <div style={{ marginBottom: '24px' }}>
-                        <label style={labelStyle}>Tree-sitter Query (Optional)</label>
-                        <textarea 
-                            value={formData.treeSitterQuery} 
-                            onChange={(e) => setFormData({ ...formData, treeSitterQuery: e.target.value })} 
-                            rows={4} 
-                            placeholder="Leave empty to auto-generate with AI" 
-                            style={{ 
-                                ...inputStyle,
-                                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-                                fontSize: '0.875rem',
-                                resize: 'vertical',
-                                minHeight: '100px',
-                            }} 
-                        />
-                    </div>
-
-                    {/* Active Checkbox */}
-                    <div style={{ 
-                        display: 'flex', 
-                        alignItems: 'center', 
-                        gap: '12px', 
-                        marginBottom: '28px',
-                        padding: '16px',
-                        background: 'rgba(255, 255, 255, 0.05)',
-                        borderRadius: '10px',
-                        border: '1px solid rgba(255, 255, 255, 0.08)',
-                    }}>
-                        <input 
-                            type="checkbox" 
-                            id="isActive" 
-                            checked={formData.isActive} 
-                            onChange={(e) => setFormData({ ...formData, isActive: e.target.checked })} 
-                            style={{ 
-                                width: '20px', 
-                                height: '20px', 
-                                cursor: 'pointer',
-                                accentColor: '#8b5cf6',
-                            }}
-                        />
-                        <label 
-                            htmlFor="isActive" 
-                            style={{ 
-                                cursor: 'pointer', 
-                                fontSize: '0.9375rem',
-                                color: 'rgba(255, 255, 255, 0.9)',
-                                fontWeight: '500',
-                            }}
-                        >
-                            Rule is active
-                        </label>
-                    </div>
-
-                    {/* Action Buttons */}
-                    <div style={{ 
-                        display: 'flex', 
-                        gap: '12px', 
-                        justifyContent: 'flex-end',
-                        paddingTop: '20px',
-                        borderTop: '1px solid rgba(255, 255, 255, 0.1)',
-                    }}>
-                        <button 
-                            type="button" 
-                            onClick={onClose} 
-                            style={{
-                                padding: '12px 24px',
-                                fontSize: '0.9375rem',
-                                fontWeight: '500',
-                                borderRadius: '10px',
-                                border: '1px solid rgba(255, 255, 255, 0.2)',
-                                background: 'transparent',
-                                color: 'rgba(255, 255, 255, 0.8)',
-                                cursor: 'pointer',
-                                transition: 'all 0.2s ease',
-                            }}
-                            onMouseOver={(e) => {
-                                e.currentTarget.style.background = 'rgba(255, 255, 255, 0.1)';
-                                e.currentTarget.style.borderColor = 'rgba(255, 255, 255, 0.3)';
-                            }}
-                            onMouseOut={(e) => {
-                                e.currentTarget.style.background = 'transparent';
-                                e.currentTarget.style.borderColor = 'rgba(255, 255, 255, 0.2)';
-                            }}
-                        >
-                            Cancel
-                        </button>
-                        <button 
-                            type="submit" 
-                            disabled={saving}
-                            style={{
-                                padding: '12px 24px',
-                                fontSize: '0.9375rem',
-                                fontWeight: '600',
-                                borderRadius: '10px',
-                                border: 'none',
-                                background: saving ? 'rgba(139, 92, 246, 0.5)' : 'linear-gradient(135deg, #8b5cf6, #7c3aed)',
-                                color: '#ffffff',
-                                cursor: saving ? 'not-allowed' : 'pointer',
-                                transition: 'all 0.2s ease',
-                                boxShadow: saving ? 'none' : '0 4px 14px rgba(139, 92, 246, 0.4)',
-                            }}
-                        >
-                            {saving ? 'Saving...' : 'Save Changes'}
-                        </button>
-                    </div>
-                </form>
-            </div>
+  return (
+    <div className="modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+      role="dialog" aria-modal="true">
+      <div className="modal">
+        <div className="modal-header">
+          <h2 className="modal-title">Edit Compliance Rule</h2>
+          <button className="icon-btn hover-glow" onClick={onClose} aria-label="Close">
+            <X size={15} aria-hidden="true" />
+          </button>
         </div>
-    );
+        <form onSubmit={handleSubmit}>
+          <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div className="form-group">
+              <label htmlFor="edit-desc">Rule Description</label>
+              <textarea id="edit-desc" className="textarea hover-glow" rows={3}
+                value={formData.description}
+                onChange={(e) => setFormData(p => ({ ...p, description: e.target.value }))}
+                required
+              />
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <div className="form-group">
+                <label htmlFor="edit-lang">Language</label>
+                <select id="edit-lang" className="select hover-glow"
+                  value={formData.language}
+                  onChange={(e) => setFormData(p => ({ ...p, language: e.target.value }))}>
+                  <option value="javascript">JavaScript</option>
+                  <option value="typescript">TypeScript</option>
+                  <option value="python">Python</option>
+                  <option value="java">Java</option>
+                </select>
+              </div>
+              <div className="form-group">
+                <label htmlFor="edit-sev">Severity</label>
+                <select id="edit-sev" className="select hover-glow"
+                  value={formData.severity}
+                  onChange={(e) => setFormData(p => ({ ...p, severity: e.target.value }))}>
+                  <option value="WARNING">Warning</option>
+                  <option value="CRITICAL">Critical</option>
+                  <option value="INFO">Info</option>
+                </select>
+              </div>
+            </div>
+            <div className="form-group">
+              <label htmlFor="edit-query">Tree-sitter AST Query</label>
+              <textarea id="edit-query" className="textarea hover-glow" rows={4}
+                style={{ fontFamily: 'var(--font-mono)', fontSize: '0.75rem' }}
+                value={formData.treeSitterQuery}
+                placeholder="Leave empty for AI AST auto-generation"
+                onChange={(e) => setFormData(p => ({ ...p, treeSitterQuery: e.target.value }))}
+              />
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 12px', background: 'var(--bg-elevated)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border)' }}>
+              <input type="checkbox" id="edit-active"
+                checked={formData.isActive}
+                onChange={(e) => setFormData(p => ({ ...p, isActive: e.target.checked }))}
+                style={{ width: 16, height: 16, cursor: 'pointer', accentColor: 'var(--accent)' }}
+              />
+              <label htmlFor="edit-active" style={{ cursor: 'pointer', marginBottom: 0, color: 'var(--text-primary)', fontSize: '0.8125rem' }}>
+                Rule is actively enforced on pull requests
+              </label>
+            </div>
+          </div>
+          <div className="modal-footer">
+            <button type="button" className="btn btn-secondary btn-sm hover-lift" onClick={onClose}>Cancel</button>
+            <button type="submit" className="btn btn-primary btn-sm hover-lift" disabled={saving}>
+              {saving ? 'Saving…' : 'Save Changes'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
 }
 
 function TemplateImportModal({ templates, projects, selectedProject, onProjectChange, onClose, onSave, saving }) {
-    const selectStyle = {
-        width: '100%',
-        padding: '12px 14px',
-        borderRadius: '8px',
-        border: '1px solid rgba(255, 255, 255, 0.15)',
-        background: 'rgba(0, 0, 0, 0.4)',
-        color: '#ffffff',
-        fontSize: '0.9375rem',
-        cursor: 'pointer',
-        appearance: 'none',
-        backgroundImage: `url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 20 20'%3e%3cpath stroke='%239ca3af' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5' d='M6 8l4 4 4-4'/%3e%3c/svg%3e")`,
-        backgroundPosition: 'right 12px center',
-        backgroundRepeat: 'no-repeat',
-        backgroundSize: '20px',
-        paddingRight: '40px',
-        outline: 'none',
-    };
+  useEffect(() => {
+    const handler = (e) => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', handler);
+    return () => document.removeEventListener('keydown', handler);
+  }, [onClose]);
 
-    return (
-        <div style={{ 
-            position: 'fixed', 
-            top: 0, 
-            left: 0, 
-            right: 0, 
-            bottom: 0, 
-            background: 'rgba(0, 0, 0, 0.8)', 
-            backdropFilter: 'blur(4px)',
-            display: 'flex', 
-            alignItems: 'center', 
-            justifyContent: 'center', 
-            zIndex: 1000 
-        }}>
-            <div style={{ 
-                background: '#1a1a2e', 
-                borderRadius: '16px', 
-                padding: '28px', 
-                width: '560px', 
-                maxWidth: '90vw', 
-                maxHeight: '90vh', 
-                overflow: 'auto',
-                border: '1px solid rgba(255, 255, 255, 0.1)',
-                boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.5)',
-            }}>
-                {/* Header */}
-                <div style={{ 
-                    display: 'flex', 
-                    justifyContent: 'space-between', 
-                    alignItems: 'center', 
-                    marginBottom: '28px',
-                    paddingBottom: '20px',
-                    borderBottom: '1px solid rgba(255, 255, 255, 0.1)',
-                }}>
-                    <h2 style={{ margin: 0, fontSize: '1.5rem', fontWeight: '600', color: '#ffffff' }}>
-                        Import {templates.length} Rules
-                    </h2>
-                    <button 
-                        onClick={onClose} 
-                        style={{ 
-                            background: 'rgba(255, 255, 255, 0.1)', 
-                            border: 'none', 
-                            cursor: 'pointer', 
-                            color: 'rgba(255, 255, 255, 0.6)',
-                            padding: '8px',
-                            borderRadius: '8px',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                        }}
-                    >
-                        {Icons.close}
-                    </button>
-                </div>
-
-                {/* Project Select */}
-                <div style={{ marginBottom: '24px' }}>
-                    <label style={{ 
-                        display: 'block', 
-                        marginBottom: '8px', 
-                        fontWeight: '500',
-                        fontSize: '0.9375rem',
-                        color: 'rgba(255, 255, 255, 0.9)',
-                    }}>
-                        Select Project
-                    </label>
-                    <select 
-                        value={selectedProject || ''} 
-                        onChange={(e) => onProjectChange(e.target.value)} 
-                        style={selectStyle}
-                    >
-                        {projects.map(p => (
-                            <option 
-                                key={p.id} 
-                                value={p.id}
-                                style={{ background: '#1a1a2e', color: '#ffffff' }}
-                            >
-                                {p.repoOwner}/{p.repoName}
-                            </option>
-                        ))}
-                    </select>
-                </div>
-
-                {/* Rules List */}
-                <div style={{ marginBottom: '24px' }}>
-                    <h4 style={{ 
-                        marginBottom: '12px', 
-                        fontSize: '0.9375rem', 
-                        fontWeight: '500',
-                        color: 'rgba(255, 255, 255, 0.9)',
-                    }}>
-                        Rules to Import:
-                    </h4>
-                    <div style={{ 
-                        maxHeight: '280px', 
-                        overflow: 'auto', 
-                        border: '1px solid rgba(255, 255, 255, 0.1)', 
-                        borderRadius: '10px',
-                        background: 'rgba(0, 0, 0, 0.2)',
-                    }}>
-                        {templates.map((t, i) => (
-                            <div 
-                                key={t.id} 
-                                style={{ 
-                                    padding: '14px 16px', 
-                                    borderBottom: i < templates.length - 1 ? '1px solid rgba(255, 255, 255, 0.08)' : 'none', 
-                                    display: 'flex', 
-                                    alignItems: 'center', 
-                                    gap: '12px' 
-                                }}
-                            >
-                                <span style={{ color: '#10b981' }}>{Icons.check}</span>
-                                <div>
-                                    <div style={{ fontWeight: '500', color: '#ffffff', fontSize: '0.9375rem' }}>
-                                        {t.displayName || t.name}
-                                    </div>
-                                    <div style={{ fontSize: '0.8125rem', color: 'rgba(255, 255, 255, 0.5)', marginTop: '2px' }}>
-                                        {t.category} • {t.severity}
-                                    </div>
-                                </div>
-                            </div>
-                        ))}
-                    </div>
-                </div>
-
-                {/* Action Buttons */}
-                <div style={{ 
-                    display: 'flex', 
-                    gap: '12px', 
-                    justifyContent: 'flex-end',
-                    paddingTop: '20px',
-                    borderTop: '1px solid rgba(255, 255, 255, 0.1)',
-                }}>
-                    <button 
-                        onClick={onClose} 
-                        style={{
-                            padding: '12px 24px',
-                            fontSize: '0.9375rem',
-                            fontWeight: '500',
-                            borderRadius: '10px',
-                            border: '1px solid rgba(255, 255, 255, 0.2)',
-                            background: 'transparent',
-                            color: 'rgba(255, 255, 255, 0.8)',
-                            cursor: 'pointer',
-                        }}
-                    >
-                        Cancel
-                    </button>
-                    <button 
-                        onClick={onSave} 
-                        disabled={saving || !selectedProject}
-                        style={{
-                            padding: '12px 24px',
-                            fontSize: '0.9375rem',
-                            fontWeight: '600',
-                            borderRadius: '10px',
-                            border: 'none',
-                            background: (saving || !selectedProject) 
-                                ? 'rgba(139, 92, 246, 0.4)' 
-                                : 'linear-gradient(135deg, #8b5cf6, #7c3aed)',
-                            color: '#ffffff',
-                            cursor: (saving || !selectedProject) ? 'not-allowed' : 'pointer',
-                            boxShadow: (saving || !selectedProject) ? 'none' : '0 4px 14px rgba(139, 92, 246, 0.4)',
-                        }}
-                    >
-                        {saving ? 'Importing...' : `Import ${templates.length} Rules`}
-                    </button>
-                </div>
-            </div>
+  return (
+    <div className="modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+      role="dialog" aria-modal="true">
+      <div className="modal">
+        <div className="modal-header">
+          <h2 className="modal-title">Import {templates.length} Rule{templates.length !== 1 ? 's' : ''}</h2>
+          <button className="icon-btn hover-glow" onClick={onClose} aria-label="Close">
+            <X size={15} aria-hidden="true" />
+          </button>
         </div>
+        <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {projects.length > 1 && (
+            <div className="form-group">
+              <label htmlFor="import-project">Target Repository</label>
+              <select id="import-project" className="select hover-glow"
+                value={selectedProject || ''}
+                onChange={(e) => onProjectChange(e.target.value)}>
+                {projects.map(p => (
+                  <option key={p.id} value={p.id}>{p.repoOwner}/{p.repoName}</option>
+                ))}
+              </select>
+            </div>
+          )}
+          <div>
+            <p style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', marginBottom: 8 }}>
+              Selected Rules for Import:
+            </p>
+            <div style={{ border: '1px solid var(--border)', borderRadius: 'var(--radius-md)', overflowY: 'auto', maxHeight: 240 }}>
+              {templates.map((t, i) => (
+                <div key={t.id} className="stagger-item" style={{
+                  '--i': i,
+                  display: 'flex', alignItems: 'center', gap: 10,
+                  padding: '10px 14px',
+                  borderBottom: i < templates.length - 1 ? '1px solid var(--border-subtle)' : 'none',
+                  background: 'var(--bg-surface)',
+                }}>
+                  <Check size={14} color="var(--success)" aria-hidden="true" />
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <p style={{ fontSize: '0.8125rem', fontWeight: 600, color: 'var(--text-bright)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {t.displayName || t.name}
+                    </p>
+                    <p style={{ fontSize: '0.6875rem', color: 'var(--text-muted)' }}>
+                      {t.category} · {t.severity}
+                    </p>
+                  </div>
+                  <SevBadge severity={t.severity} />
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+        <div className="modal-footer">
+          <button type="button" className="btn btn-secondary btn-sm hover-lift" onClick={onClose}>Cancel</button>
+          <button type="button" className="btn btn-primary btn-sm hover-lift" onClick={onSave}
+            disabled={saving || !selectedProject}>
+            {saving ? 'Importing…' : `Import ${templates.length} Rule${templates.length !== 1 ? 's' : ''}`}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function RulesSkeleton() {
+  return (
+    <div className="card transition-page" style={{ padding: 0, overflow: 'hidden' }}>
+      <div style={{ padding: '14px 20px', borderBottom: '1px solid var(--border)', background: 'var(--bg-surface)' }}>
+        <div className="skeleton" style={{ width: 180, height: 16 }} />
+      </div>
+      <div style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 12 }}>
+        {[1, 2, 3, 4, 5, 6].map((i) => (
+          <div key={i} className="skeleton" style={{ width: '100%', height: 42 }} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function RulesContent() {
+  const searchParams = useSearchParams();
+  const [rules, setRules]                   = useState([]);
+  const [loading, setLoading]               = useState(true);
+  const [projects, setProjects]             = useState([]);
+  const [selectedProject, setSelectedProject] = useState(null);
+  const [editingRule, setEditingRule]       = useState(null);
+  const [showTemplateModal, setShowTemplateModal] = useState(false);
+  const [pendingTemplates, setPendingTemplates]   = useState([]);
+  const [savingTemplates, setSavingTemplates]     = useState(false);
+
+  useEffect(() => {
+    const fromTemplates = searchParams.get('fromTemplates');
+    if (fromTemplates === 'true') {
+      const stored = localStorage.getItem('selectedTemplates');
+      if (stored) {
+        try {
+          const ids = JSON.parse(stored);
+          if (ids.length > 0) fetchTemplatesById(ids);
+        } catch {}
+        localStorage.removeItem('selectedTemplates');
+      }
+    }
+  }, [searchParams]);
+
+  useEffect(() => { fetchProjects(); }, []);
+  useEffect(() => { if (selectedProject) fetchRules(); }, [selectedProject]);
+
+  async function fetchTemplatesById(ids) {
+    try {
+      const res  = await fetch('/api/rules/templates?format=abstract');
+      const data = await res.json();
+      if (data.success) {
+        const selected = data.rules.filter(r => ids.includes(r.id));
+        if (selected.length > 0) { setPendingTemplates(selected); setShowTemplateModal(true); }
+      }
+    } catch {}
+  }
+
+  async function fetchProjects() {
+    try {
+      const res  = await fetch('/api/projects');
+      const data = await res.json();
+      if (data.success && data.projects?.length > 0) {
+        setProjects(data.projects);
+        const pId = searchParams.get('projectId') || data.projects[0].id;
+        setSelectedProject(pId);
+      } else {
+        setProjects([]);
+        setLoading(false);
+      }
+    } catch { setLoading(false); }
+  }
+
+  async function fetchRules() {
+    setLoading(true);
+    try {
+      const res  = await fetch(`/api/rules?projectId=${selectedProject}`);
+      const data = await res.json();
+      if (data.success) setRules(data.rules || []);
+    } catch {} finally { setLoading(false); }
+  }
+
+  async function handleSaveTemplates() {
+    if (!selectedProject || pendingTemplates.length === 0) return;
+    setSavingTemplates(true);
+    try {
+      const rulesToCreate = pendingTemplates.map(t => ({
+        description: t.description, displayName: t.displayName,
+        name: t.name, language: 'javascript', severity: t.severity,
+        treeSitterQuery: '', aiExplanation: `From template: ${t.name} (${t.patternType})`,
+      }));
+      const res  = await fetch('/api/rules', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectId: selectedProject, rules: rulesToCreate }),
+      });
+      const data = await res.json();
+      if (data.success) { setShowTemplateModal(false); setPendingTemplates([]); fetchRules(); }
+      else alert('Failed: ' + data.error);
+    } catch { alert('Error saving rules'); }
+    finally { setSavingTemplates(false); }
+  }
+
+  async function handleUpdateRule(updatedRule) {
+    try {
+      const res  = await fetch('/api/rules', {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updatedRule),
+      });
+      const data = await res.json();
+      if (data.success) { setRules(rs => rs.map(r => r.id === updatedRule.id ? data.rule : r)); setEditingRule(null); }
+      else alert('Failed: ' + data.error);
+    } catch { alert('Error updating rule'); }
+  }
+
+  async function handleDeleteRule(ruleId) {
+    if (!confirm('Delete this compliance rule?')) return;
+    try {
+      const res  = await fetch(`/api/rules?id=${ruleId}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (data.success) setRules(rs => rs.filter(r => r.id !== ruleId));
+    } catch { alert('Error deleting rule'); }
+  }
+
+  async function handleToggleActive(rule) {
+    await handleUpdateRule({ id: rule.id, isActive: !rule.isActive });
+  }
+
+  if (!loading && projects.length === 0) {
+    return (
+      <div style={{ maxWidth: 1240 }} className="transition-page">
+        <div className="page-header">
+          <div className="page-header-left">
+            <h1 className="page-title">Compliance Rules</h1>
+          </div>
+        </div>
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', padding: '48px 24px', gap: 14, borderStyle: 'dashed' }}>
+          <div className="empty-state-icon"><FolderGit2 size={22} aria-hidden="true" /></div>
+          <div>
+            <h2 style={{ fontSize: '0.9375rem', fontWeight: 600, color: 'var(--text-bright)', marginBottom: 4 }}>No repositories connected</h2>
+            <p style={{ color: 'var(--text-muted)', fontSize: '0.8125rem', maxWidth: 340 }}>Connect a GitHub repository first to start managing compliance rule sets.</p>
+          </div>
+          <Link href="/projects" className="btn btn-primary btn-sm hover-lift">Connect Repository</Link>
+        </div>
+      </div>
     );
+  }
+
+  return (
+    <div style={{ maxWidth: 1240 }}>
+      {/* Header */}
+      <div className="page-header">
+        <div className="page-header-left">
+          <h1 className="page-title">Compliance Rules</h1>
+          <p className="page-subtitle">Configure AST-level static enforcement rules evaluated against every pull request.</p>
+        </div>
+        <div style={{ display: 'flex', gap: 10 }}>
+          <Link href="/rules/templates" className="btn btn-secondary btn-sm hover-lift">
+            <Library size={13} aria-hidden="true" />
+            <span>Rule Library</span>
+          </Link>
+          <Link href="/rules/new" className="btn btn-primary btn-sm hover-lift">
+            <Plus size={13} aria-hidden="true" />
+            <span>Create Rule</span>
+          </Link>
+        </div>
+      </div>
+
+      {/* Target Repo Switcher */}
+      {projects.length > 1 && (
+        <div style={{ marginBottom: 20, display: 'flex', alignItems: 'center', gap: 10 }}>
+          <label htmlFor="repo-select" style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: 0 }}>
+            Repository:
+          </label>
+          <select id="repo-select" className="select hover-glow" style={{ maxWidth: 280, height: 32, fontSize: '0.75rem' }}
+            value={selectedProject || ''}
+            onChange={(e) => setSelectedProject(e.target.value)}>
+            {projects.map(p => (
+              <option key={p.id} value={p.id}>{p.repoOwner}/{p.repoName}</option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      {loading && <RulesSkeleton />}
+
+      {!loading && rules.length === 0 && (
+        <div className="card transition-page" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', padding: '48px 24px', gap: 14, borderStyle: 'dashed' }}>
+          <div className="empty-state-icon"><ShieldCheck size={22} aria-hidden="true" /></div>
+          <div>
+            <h2 style={{ fontSize: '0.9375rem', fontWeight: 600, color: 'var(--text-bright)', marginBottom: 4 }}>No rules configured for this repository</h2>
+            <p style={{ color: 'var(--text-muted)', fontSize: '0.8125rem', maxWidth: 340 }}>Import standard rules from the template library or synthesize custom rules with AI.</p>
+          </div>
+          <div style={{ display: 'flex', gap: 10 }}>
+            <Link href="/rules/templates" className="btn btn-primary btn-sm hover-lift">Browse Rule Library</Link>
+            <Link href="/rules/new" className="btn btn-secondary btn-sm hover-lift">Create Custom Rule</Link>
+          </div>
+        </div>
+      )}
+
+      {!loading && rules.length > 0 && (
+        <div className="card stagger-item" style={{ '--i': 1, padding: 0, overflow: 'hidden', borderTop: '1px solid rgba(255, 255, 255, 0.16)' }}>
+          <div style={{ padding: '12px 18px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'var(--bg-surface)' }}>
+            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 500 }}>
+              {rules.length} rule{rules.length !== 1 ? 's' : ''} configured · {rules.filter(r => r.isActive).length} active
+            </span>
+          </div>
+          <div className="table-wrapper">
+            <table className="table" aria-label="Compliance rules table">
+              <thead>
+                <tr>
+                  <th scope="col">Rule Description</th>
+                  <th scope="col">Target Language</th>
+                  <th scope="col">Severity</th>
+                  <th scope="col">Status</th>
+                  <th scope="col" style={{ textAlign: 'right' }}>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rules.map((rule, idx) => (
+                  <tr key={rule.id} className="stagger-item" style={{ '--i': idx }}>
+                    <td style={{ maxWidth: 440 }}>
+                      <p style={{ fontSize: '0.8125rem', fontWeight: 500, color: 'var(--text-bright)', lineHeight: 1.4 }}>
+                        {rule.description}
+                      </p>
+                      {rule.displayName && rule.displayName !== rule.description && (
+                        <p style={{ fontSize: '0.6875rem', color: 'var(--text-muted)', marginTop: 3 }}>
+                          {rule.displayName}
+                        </p>
+                      )}
+                    </td>
+                    <td>
+                      <span className="chip chip-code">{rule.language || 'javascript'}</span>
+                    </td>
+                    <td>
+                      <SevBadge severity={rule.severity} />
+                    </td>
+                    <td>
+                      <ActiveToggle isActive={rule.isActive} onChange={() => handleToggleActive(rule)} />
+                    </td>
+                    <td style={{ textAlign: 'right' }}>
+                      <div style={{ display: 'inline-flex', gap: 6 }}>
+                        <button className="icon-btn hover-glow" onClick={() => setEditingRule(rule)} title="Edit rule" aria-label="Edit rule">
+                          <Pencil size={12} aria-hidden="true" />
+                        </button>
+                        <button className="icon-btn icon-btn-danger hover-glow" onClick={() => handleDeleteRule(rule.id)} title="Delete rule" aria-label="Delete rule">
+                          <Trash2 size={12} aria-hidden="true" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {editingRule && (
+        <EditRuleModal rule={editingRule} onClose={() => setEditingRule(null)} onSave={handleUpdateRule} />
+      )}
+      {showTemplateModal && (
+        <TemplateImportModal
+          templates={pendingTemplates} projects={projects}
+          selectedProject={selectedProject} onProjectChange={setSelectedProject}
+          onClose={() => { setShowTemplateModal(false); setPendingTemplates([]); }}
+          onSave={handleSaveTemplates} saving={savingTemplates}
+        />
+      )}
+    </div>
+  );
+}
+
+export default function RulesPage() {
+  return (
+    <Suspense fallback={<RulesSkeleton />}>
+      <RulesContent />
+    </Suspense>
+  );
 }
