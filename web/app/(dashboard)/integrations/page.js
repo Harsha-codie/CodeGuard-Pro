@@ -1,322 +1,213 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
+import {
+  Plug, CheckCircle2, RefreshCw, ExternalLink,
+  ShieldCheck, ArrowRight, FolderGit2, AlertCircle
+} from 'lucide-react';
+
+function IntegrationsContent() {
+  const searchParams = useSearchParams();
+  const installationSuccess = searchParams.get('setup_action') === 'install';
+  const installationId = searchParams.get('installation_id');
+
+  const [installations, setInstallations] = useState([]);
+  const [loading, setLoading]             = useState(true);
+  const [syncing, setSyncing]             = useState(false);
+
+  useEffect(() => {
+    fetchInstallations();
+  }, []);
+
+  const fetchInstallations = async () => {
+    try {
+      const res = await fetch('/api/github/installations');
+      const data = await res.json();
+      if (data.success) {
+        setInstallations(data.installations || []);
+      }
+    } catch (err) {
+      console.error('Error fetching installations:', err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleInstallApp = () => {
+    const appSlug = process.env.NEXT_PUBLIC_GITHUB_APP_SLUG || 'compliance-checker';
+    window.location.href = `https://github.com/apps/${appSlug}/installations/new`;
+  };
+
+  const handleSyncRepos = async (instId) => {
+    setSyncing(true);
+    try {
+      const res = await fetch('/api/github/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ installationId: instId }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        alert(`Synced ${data.projectsCreated || 0} repositories successfully.`);
+        fetchInstallations();
+      } else {
+        alert('Failed to sync: ' + data.error);
+      }
+    } catch {
+      alert('Error syncing repositories.');
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  return (
+    <div style={{ maxWidth: 1240 }}>
+      {/* Header */}
+      <div className="page-header">
+        <div className="page-header-left">
+          <h1 className="page-title">Integrations</h1>
+          <p className="page-subtitle">Configure GitHub App permissions and repository webhook synchronization.</p>
+        </div>
+      </div>
+
+      {installationSuccess && (
+        <div className="alert alert-success stagger-item" style={{ '--i': 0, marginBottom: 18 }}>
+          <CheckCircle2 size={16} aria-hidden="true" />
+          <div>
+            <strong>GitHub App installed successfully!</strong>
+            <p style={{ fontSize: '0.75rem', marginTop: 2 }}>
+              Installation ID: {installationId}. Click "Sync Repositories" below to import your codebases.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Webhook Status Card */}
+      <div className="card card-sm stagger-item hover-lift" style={{ '--i': 0, display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 18 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div style={{
+            width: 28, height: 28, borderRadius: 'var(--radius-sm)',
+            background: 'var(--success-muted)', color: 'var(--success)',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+          }}>
+            <CheckCircle2 size={15} aria-hidden="true" />
+          </div>
+          <div>
+            <p style={{ fontSize: '0.8125rem', fontWeight: 600, color: 'var(--text-bright)' }}>Webhook Listener Active</p>
+            <p style={{ fontSize: '0.6875rem', color: 'var(--text-muted)' }}>Pull request evaluations trigger in real-time upon commits and PR opens.</p>
+          </div>
+        </div>
+        <span className="badge badge-success" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <span className="badge-dot pulse-dot" style={{ background: '#10b981', width: 6, height: 6 }} aria-hidden="true" />
+          Operational
+        </span>
+      </div>
+
+      {/* GitHub App Card */}
+      <div className="card stagger-item hover-lift" style={{ '--i': 1, marginBottom: 20 }}>
+        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 14 }}>
+          <div style={{ display: 'flex', gap: 12 }}>
+            <div style={{
+              width: 38, height: 38, borderRadius: 'var(--radius-md)',
+              background: 'var(--bg-elevated)', border: '1px solid var(--border)',
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              color: 'var(--text-bright)', flexShrink: 0,
+            }}>
+              <FolderGit2 size={18} aria-hidden="true" />
+            </div>
+            <div>
+              <h2 style={{ fontSize: '0.9375rem', fontWeight: 600, color: 'var(--text-bright)', marginBottom: 2 }}>
+                GitHub App Integration
+              </h2>
+              <p style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', maxWidth: 500, lineHeight: 1.5 }}>
+                Authorizes CodeGuard to inspect pull requests, perform AST security evaluations, and submit automated fixes.
+              </p>
+            </div>
+          </div>
+          <button className="btn btn-primary btn-sm hover-lift" onClick={handleInstallApp}>
+            <span>Install GitHub App</span>
+            <ExternalLink size={12} aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      {/* Active Installations List */}
+      <div className="card stagger-item" style={{ '--i': 2, padding: 0, overflow: 'hidden', marginBottom: 20 }}>
+        <div style={{ padding: '10px 16px', borderBottom: '1px solid var(--border)', background: 'var(--bg-surface)' }}>
+          <h2 style={{ fontSize: '0.8125rem', fontWeight: 600, color: 'var(--text-bright)' }}>
+            Active GitHub App Installations
+          </h2>
+        </div>
+
+        {loading ? (
+          <div style={{ padding: 28, textAlign: 'center' }}>
+            <div className="spinner" aria-hidden="true" />
+          </div>
+        ) : installations.length === 0 ? (
+          <div className="empty-state" style={{ padding: '36px 20px' }}>
+            <div className="empty-state-icon">
+              <Plug size={18} aria-hidden="true" />
+            </div>
+            <h3>No GitHub App installations found</h3>
+            <p>Install the GitHub App to authorize access to your repositories.</p>
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column' }}>
+            {installations.map((inst, i) => (
+              <div
+                key={inst.id}
+                className="stagger-item"
+                style={{
+                  '--i': i,
+                  display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                  padding: '12px 16px',
+                  borderBottom: i < installations.length - 1 ? '1px solid var(--border-subtle)' : 'none',
+                  background: 'var(--bg-elevated)',
+                }}
+              >
+                <div>
+                  <p style={{ fontSize: '0.8125rem', fontWeight: 600, color: 'var(--text-bright)' }}>
+                    {inst.account || `Installation #${inst.id}`}
+                  </p>
+                  <p style={{ fontSize: '0.6875rem', color: 'var(--text-muted)', marginTop: 2 }}>
+                    {inst.repositoryCount || 0} repositories · Installed {inst.createdAt ? new Date(inst.createdAt).toLocaleDateString() : 'recently'}
+                  </p>
+                </div>
+                <button
+                  className="btn btn-secondary btn-sm hover-lift"
+                  onClick={() => handleSyncRepos(inst.id)}
+                  disabled={syncing}
+                  style={{ height: 26, fontSize: '0.6875rem' }}
+                >
+                  <RefreshCw size={11} className={syncing ? 'animate-spin' : ''} aria-hidden="true" />
+                  <span>{syncing ? 'Syncing…' : 'Sync Repositories'}</span>
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
 
 export default function IntegrationsPage() {
-    const searchParams = useSearchParams();
-    const installationSuccess = searchParams.get('setup_action') === 'install';
-    const installationId = searchParams.get('installation_id');
-    
-    const [installations, setInstallations] = useState([]);
-    const [loading, setLoading] = useState(true);
-    const [syncing, setSyncing] = useState(false);
-
-    useEffect(() => {
-        fetchInstallations();
-    }, []);
-
-    const fetchInstallations = async () => {
-        try {
-            const res = await fetch('/api/github/installations');
-            const data = await res.json();
-            if (data.success) {
-                setInstallations(data.installations || []);
-            }
-        } catch (err) {
-            console.error('Error fetching installations:', err);
-        } finally {
-            setLoading(false);
-        }
-    };
-
-    const handleInstallApp = () => {
-        // Redirect to GitHub App installation page
-        const appSlug = process.env.NEXT_PUBLIC_GITHUB_APP_SLUG || 'compliance-checker';
-        window.location.href = `https://github.com/apps/${appSlug}/installations/new`;
-    };
-
-    const handleSyncRepos = async (installationId) => {
-        setSyncing(true);
-        try {
-            const res = await fetch('/api/github/sync', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ installationId })
-            });
-            const data = await res.json();
-            if (data.success) {
-                alert(`Synced ${data.projectsCreated || 0} new repositories`);
-                fetchInstallations();
-            } else {
-                alert('Failed to sync: ' + data.error);
-            }
-        } catch (err) {
-            alert('Error syncing repositories');
-        } finally {
-            setSyncing(false);
-        }
-    };
-
-    return (
-        <div style={{ maxWidth: '1200px' }}>
-            {/* Header */}
-            <div style={{ 
-                marginBottom: '40px',
-                animation: 'fadeInUp 0.5s ease-out',
-                display: 'flex',
-                alignItems: 'flex-start',
-                gap: '16px',
-            }}>
-                <div style={{
-                    width: '56px',
-                    height: '56px',
-                    borderRadius: '14px',
-                    background: 'linear-gradient(135deg, rgba(139, 92, 246, 0.2), rgba(139, 92, 246, 0.1))',
-                    border: '1px solid rgba(139, 92, 246, 0.3)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    color: '#8b5cf6',
-                    flexShrink: 0,
-                }}>
-                    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                        <circle cx="12" cy="12" r="3"/>
-                        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-                    </svg>
-                </div>
-                <div>
-                    <h1 style={{ 
-                        fontSize: '2.5rem', 
-                        fontWeight: '700', 
-                        marginBottom: '12px',
-                        letterSpacing: '-0.02em',
-                        background: 'linear-gradient(135deg, var(--text-primary) 0%, #8b5cf6 100%)',
-                        WebkitBackgroundClip: 'text',
-                        WebkitTextFillColor: 'transparent',
-                    }}>Integrations</h1>
-                    <p style={{ 
-                        fontSize: '1.125rem',
-                        color: 'var(--text-secondary)',
-                        maxWidth: '600px',
-                    }}>
-                        Connect your GitHub repositories for automated compliance checking.
-                    </p>
-                </div>
-            </div>
-
-            {/* Success Banner */}
-            {installationSuccess && (
-                <div className="card" style={{ 
-                    background: 'rgba(16, 185, 129, 0.1)', 
-                    borderColor: 'rgba(16, 185, 129, 0.3)',
-                    marginBottom: '28px',
-                    padding: '24px',
-                    animation: 'fadeInUp 0.5s ease-out 0.1s both',
-                }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-                        <div style={{
-                            width: '40px',
-                            height: '40px',
-                            borderRadius: '50%',
-                            background: 'rgba(16, 185, 129, 0.2)',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            color: '#10b981',
-                        }}>
-                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                                <polyline points="20 6 9 17 4 12"/>
-                            </svg>
-                        </div>
-                        <div>
-                            <strong style={{ color: '#10b981', fontSize: '1.125rem' }}>GitHub App Installed Successfully!</strong>
-                            <p style={{ margin: '4px 0 0 0', color: 'var(--text-muted)', fontSize: '1rem' }}>
-                                Installation ID: {installationId}. Click "Sync Repositories" to import your repos.
-                            </p>
-                        </div>
-                    </div>
-                </div>
-            )}
-
-            {/* GitHub App Status */}
-            <div className="card" style={{ 
-                marginBottom: '28px',
-                background: 'rgba(16, 185, 129, 0.1)', 
-                borderColor: 'rgba(16, 185, 129, 0.3)',
-                padding: '24px',
-                animation: 'fadeInUp 0.5s ease-out 0.2s both',
-            }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-                    <span style={{ fontSize: '1.5rem' }}>✅</span>
-                    <div>
-                        <strong style={{ color: 'var(--accent-success)', fontSize: '1.125rem' }}>Webhook Active</strong>
-                        <p style={{ margin: '6px 0 0 0', color: 'var(--text-secondary)', fontSize: '1rem' }}>
-                            GitHub webhooks are configured and ready. PRs will be automatically analyzed when opened.
-                        </p>
-                    </div>
-                </div>
-            </div>
-
-            {/* GitHub Integration Card */}
-            <div className="card" style={{ 
-                marginBottom: '28px', 
-                padding: '32px',
-                animation: 'fadeInUp 0.5s ease-out 0.3s both',
-            }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                    <div style={{ display: 'flex', gap: '20px', alignItems: 'flex-start' }}>
-                        <div style={{
-                            width: '64px',
-                            height: '64px',
-                            background: 'var(--bg-tertiary)',
-                            borderRadius: '16px',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            fontSize: '2rem'
-                        }}>
-                            🐙
-                        </div>
-                        <div>
-                            <h3 style={{ marginBottom: '10px', fontSize: '1.5rem', fontWeight: '600' }}>GitHub</h3>
-                            <p style={{ color: 'var(--text-secondary)', fontSize: '1rem', maxWidth: '550px', lineHeight: '1.6' }}>
-                                Install our GitHub App to automatically analyze pull requests. 
-                                The app will run compliance checks on every PR and report violations.
-                            </p>
-                        </div>
-                    </div>
-                    <button className="btn btn-primary" onClick={handleInstallApp}>
-                        Install GitHub App
-                    </button>
-                </div>
-            </div>
-
-            {/* Installations List */}
-            <div className="card">
-                <h3 style={{ marginBottom: '20px' }}>Active Installations</h3>
-                
-                {loading ? (
-                    <p style={{ color: 'var(--text-muted)' }}>Loading installations...</p>
-                ) : installations.length === 0 ? (
-                    <div style={{ 
-                        textAlign: 'center', 
-                        padding: '40px',
-                        color: 'var(--text-muted)'
-                    }}>
-                        <p style={{ fontSize: '2rem', marginBottom: '8px' }}>🔗</p>
-                        <p>No GitHub installations yet.</p>
-                        <p style={{ fontSize: '0.875rem' }}>
-                            Install the GitHub App to connect your repositories.
-                        </p>
-                    </div>
-                ) : (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                        {installations.map((inst) => (
-                            <div 
-                                key={inst.id}
-                                style={{
-                                    display: 'flex',
-                                    justifyContent: 'space-between',
-                                    alignItems: 'center',
-                                    padding: '16px',
-                                    background: 'var(--bg-tertiary)',
-                                    borderRadius: '8px'
-                                }}
-                            >
-                                <div>
-                                    <strong>{inst.account || `Installation ${inst.id}`}</strong>
-                                    <p style={{ 
-                                        margin: 0, 
-                                        color: 'var(--text-muted)', 
-                                        fontSize: '0.875rem' 
-                                    }}>
-                                        {inst.repositoryCount || 0} repositories • 
-                                        Installed {inst.createdAt ? new Date(inst.createdAt).toLocaleDateString() : 'recently'}
-                                    </p>
-                                </div>
-                                <button 
-                                    className="btn btn-secondary"
-                                    onClick={() => handleSyncRepos(inst.id)}
-                                    disabled={syncing}
-                                >
-                                    {syncing ? 'Syncing...' : 'Sync Repositories'}
-                                </button>
-                            </div>
-                        ))}
-                    </div>
-                )}
-            </div>
-
-            {/* How it Works */}
-            <div className="card" style={{ marginTop: '24px' }}>
-                <h3 style={{ marginBottom: '20px' }}>How It Works</h3>
-                
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '24px' }}>
-                    <div>
-                        <div style={{ 
-                            width: '40px', 
-                            height: '40px', 
-                            borderRadius: '50%', 
-                            background: 'var(--accent-primary)',
-                            color: 'white',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            fontWeight: 'bold',
-                            marginBottom: '12px'
-                        }}>1</div>
-                        <h4 style={{ marginBottom: '8px' }}>Install App</h4>
-                        <p style={{ color: 'var(--text-muted)', fontSize: '0.875rem' }}>
-                            Click "Install GitHub App" and authorize access to your repositories.
-                        </p>
-                    </div>
-                    
-                    <div>
-                        <div style={{ 
-                            width: '40px', 
-                            height: '48px', 
-                            borderRadius: '50%', 
-                            background: 'linear-gradient(135deg, var(--accent-primary) 0%, #8b5cf6 100%)',
-                            color: 'white',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            fontWeight: 'bold',
-                            fontSize: '1.125rem',
-                            marginBottom: '16px'
-                        }}>2</div>
-                        <h4 style={{ marginBottom: '10px', fontSize: '1.125rem', fontWeight: '600' }}>Configure Rules</h4>
-                        <p style={{ color: 'var(--text-muted)', fontSize: '1rem', lineHeight: '1.6' }}>
-                            Set up compliance rules for each project using templates or custom definitions.
-                        </p>
-                    </div>
-                    
-                    <div>
-                        <div style={{ 
-                            width: '48px', 
-                            height: '48px', 
-                            borderRadius: '50%', 
-                            background: 'linear-gradient(135deg, var(--accent-primary) 0%, #8b5cf6 100%)',
-                            color: 'white',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            fontWeight: 'bold',
-                            fontSize: '1.125rem',
-                            marginBottom: '16px'
-                        }}>3</div>
-                        <h4 style={{ marginBottom: '10px', fontSize: '1.125rem', fontWeight: '600' }}>Automatic Checks</h4>
-                        <p style={{ color: 'var(--text-muted)', fontSize: '1rem', lineHeight: '1.6' }}>
-                            PRs are automatically analyzed and violations are reported as comments.
-                        </p>
-                    </div>
-                </div>
-            </div>
-            
-            <style jsx>{`
-                @keyframes fadeInUp { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: translateY(0); } }
-            `}</style>
+  return (
+    <Suspense fallback={
+      <div style={{ maxWidth: 1240 }} className="transition-page">
+        <div className="page-header">
+          <div className="page-header-left" style={{ gap: 8 }}>
+            <div className="skeleton" style={{ width: 160, height: 26 }} />
+            <div className="skeleton" style={{ width: 320, height: 14 }} />
+          </div>
         </div>
-    );
+        <div className="skeleton" style={{ height: 60, marginBottom: 18 }} />
+        <div className="skeleton" style={{ height: 120, marginBottom: 20 }} />
+        <div className="skeleton" style={{ height: 160 }} />
+      </div>
+    }>
+      <IntegrationsContent />
+    </Suspense>
+  );
 }
