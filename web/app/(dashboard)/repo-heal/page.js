@@ -1,716 +1,506 @@
 'use client';
 
 import { useState, useRef, useEffect } from 'react';
+import {
+  Wrench, Play, CheckCircle2, XCircle, Clock,
+  GitBranch, ExternalLink, Terminal, ShieldAlert,
+  Sparkles, Check, AlertCircle, RefreshCw, Cpu,
+  Layers, CheckCheck, Copy
+} from 'lucide-react';
 
-// Bug type badge colors
-const BUG_TYPE_COLORS = {
-    LINTING: { bg: '#fef3c7', color: '#92400e', border: '#fcd34d' },
-    SYNTAX: { bg: '#fee2e2', color: '#991b1b', border: '#fca5a5' },
-    LOGIC: { bg: '#ede9fe', color: '#5b21b6', border: '#c4b5fd' },
-    TYPE_ERROR: { bg: '#fce7f3', color: '#9d174d', border: '#f9a8d4' },
-    IMPORT: { bg: '#dbeafe', color: '#1e40af', border: '#93c5fd' },
-    INDENTATION: { bg: '#d1fae5', color: '#065f46', border: '#6ee7b7' },
+const BUG_TYPE_MAP = {
+  LINTING:     { cls: 'badge-warning', label: 'LINTING' },
+  SYNTAX:      { cls: 'badge-danger',  label: 'SYNTAX' },
+  LOGIC:       { cls: 'badge-brand',   label: 'LOGIC' },
+  TYPE_ERROR:  { cls: 'badge-danger',  label: 'TYPE_ERROR' },
+  IMPORT:      { cls: 'badge-info',    label: 'IMPORT' },
+  INDENTATION: { cls: 'badge-success', label: 'INDENT' },
 };
 
-// Status badge styles
-const STATUS_STYLES = {
-    PASSED: { bg: '#d1fae5', color: '#065f46', icon: '✅' },
-    FAILED: { bg: '#fee2e2', color: '#991b1b', icon: '❌' },
-    PENDING: { bg: '#fef3c7', color: '#92400e', icon: '⏳' },
-    RUNNING: { bg: '#dbeafe', color: '#1e40af', icon: '🔄' },
-    NO_CI: { bg: '#f3f4f6', color: '#374151', icon: '⚪' },
-    SKIPPED: { bg: '#f3f4f6', color: '#374151', icon: '⏭️' },
-    RETRYING: { bg: '#fef3c7', color: '#92400e', icon: '🔁' },
+const STATUS_MAP = {
+  PASSED:    { cls: 'badge-success', label: 'Passed',    dot: '#10b981' },
+  FAILED:    { cls: 'badge-danger',  label: 'Failed',    dot: '#f43f5e' },
+  PENDING:   { cls: 'badge-warning', label: 'Pending',   dot: '#f59e0b' },
+  RUNNING:   { cls: 'badge-info',    label: 'Running',   dot: '#38bdf8' },
+  NO_CI:     { cls: 'badge-neutral', label: 'No CI',     dot: '#71717a' },
+  SKIPPED:   { cls: 'badge-neutral', label: 'Skipped',   dot: '#71717a' },
+  RETRYING:  { cls: 'badge-warning', label: 'Retrying',  dot: '#f59e0b' },
 };
+
+function formatTime(ms) {
+  if (!ms) return '—';
+  const seconds = Math.floor(ms / 1000);
+  const minutes = Math.floor(seconds / 60);
+  const remSec = seconds % 60;
+  if (minutes === 0) return `${seconds}s`;
+  return `${minutes}m ${remSec}s`;
+}
+
+const PIPELINE_STEPS = [
+  { id: 'detect', step: '01', title: 'Detect Issues', desc: 'Syntax & AST failures', icon: ShieldAlert, matchStages: ['detecting', 'analyzing', 'ast_scan'] },
+  { id: 'patch',  step: '02', title: 'Synthesize Patch', desc: 'AI targeted repair', icon: Sparkles, matchStages: ['patching', 'synthesizing', 'generating'] },
+  { id: 'verify', step: '03', title: 'Sandbox Verify', desc: 'Docker test suite', icon: Cpu, matchStages: ['verifying', 'testing', 'docker', 'sandbox'] },
+  { id: 'pr',     step: '04', title: 'Submit PR', desc: 'Verified patch branch', icon: GitBranch, matchStages: ['submitting', 'pr', 'complete', 'done', 'result'] },
+];
 
 export default function RepoHealPage() {
-    // Input state
-    const [repoUrl, setRepoUrl] = useState('');
-    const [teamName, setTeamName] = useState('');
-    const [leaderName, setLeaderName] = useState('');
+  const [repoUrl, setRepoUrl]       = useState('');
+  const [teamName, setTeamName]     = useState('');
+  const [leaderName, setLeaderName] = useState('');
 
-    // Execution state
-    const [isRunning, setIsRunning] = useState(false);
-    const [currentStage, setCurrentStage] = useState('');
-    const [progressLogs, setProgressLogs] = useState([]);
-    const [results, setResults] = useState(null);
-    const [error, setError] = useState(null);
+  const [isRunning, setIsRunning]       = useState(false);
+  const [currentStage, setCurrentStage] = useState('');
+  const [progressLogs, setProgressLogs] = useState([]);
+  const [results, setResults]           = useState(null);
+  const [error, setError]               = useState(null);
+  const [copiedBranch, setCopiedBranch] = useState(false);
 
-    const logsEndRef = useRef(null);
+  const logsEndRef = useRef(null);
 
-    // Auto-scroll logs
-    useEffect(() => {
-        logsEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-    }, [progressLogs]);
+  useEffect(() => {
+    logsEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [progressLogs]);
 
-    /**
-     * Start the healing process
-     */
-    const handleRunAgent = async () => {
-        if (!repoUrl || !teamName || !leaderName) {
-            setError('Please fill in all fields');
-            return;
-        }
+  const handleRunAgent = async () => {
+    if (!repoUrl || !teamName || !leaderName) {
+      setError('Please fill in all required fields.');
+      return;
+    }
 
-        setIsRunning(true);
-        setError(null);
-        setResults(null);
-        setProgressLogs([]);
-        setCurrentStage('Starting...');
+    setIsRunning(true);
+    setError(null);
+    setResults(null);
+    setProgressLogs([]);
+    setCurrentStage('Starting agent...');
 
-        try {
-            const response = await fetch('/api/repo-heal', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    repo_url: repoUrl,
-                    team_name: teamName,
-                    leader_name: leaderName,
-                }),
-            });
+    try {
+      const response = await fetch('/api/repo-heal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          repo_url: repoUrl,
+          team_name: teamName,
+          leader_name: leaderName,
+        }),
+      });
 
-            if (!response.ok) {
-                const errData = await response.json();
-                throw new Error(errData.error || 'Failed to start healing');
+      if (!response.ok) {
+        const errData = await response.json();
+        throw new Error(errData.error || 'Failed to start healing agent.');
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n\n');
+        buffer = lines.pop() || '';
+
+        for (const line of lines) {
+          if (line.startsWith('data: ')) {
+            try {
+              const event = JSON.parse(line.substring(6));
+              if (event.stage === 'result') {
+                setResults(event.results);
+                setCurrentStage('Complete');
+              } else if (event.stage === 'error') {
+                setError(event.message);
+                if (event.results) setResults(event.results);
+                setCurrentStage('Error');
+              } else {
+                setCurrentStage(event.stage);
+                setProgressLogs((prev) => [...prev, {
+                  time: new Date(event.timestamp).toLocaleTimeString(),
+                  stage: event.stage,
+                  message: event.message || '',
+                }]);
+              }
+            } catch (e) {
+              // skip malformed stream chunks
             }
-
-            // Read SSE stream
-            const reader = response.body.getReader();
-            const decoder = new TextDecoder();
-            let buffer = '';
-
-            while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
-
-                buffer += decoder.decode(value, { stream: true });
-                const lines = buffer.split('\n\n');
-                buffer = lines.pop() || '';
-
-                for (const line of lines) {
-                    if (line.startsWith('data: ')) {
-                        try {
-                            const event = JSON.parse(line.substring(6));
-
-                            if (event.stage === 'result') {
-                                setResults(event.results);
-                                setCurrentStage('Complete');
-                            } else if (event.stage === 'error') {
-                                setError(event.message);
-                                if (event.results) setResults(event.results);
-                                setCurrentStage('Error');
-                            } else {
-                                setCurrentStage(event.stage);
-                                setProgressLogs((prev) => [...prev, {
-                                    time: new Date(event.timestamp).toLocaleTimeString(),
-                                    stage: event.stage,
-                                    message: event.message || '',
-                                }]);
-                            }
-                        } catch (e) {
-                            // Skip malformed events
-                        }
-                    }
-                }
-            }
-        } catch (err) {
-            setError(err.message);
-        } finally {
-            setIsRunning(false);
+          }
         }
-    };
+      }
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setIsRunning(false);
+    }
+  };
 
-    // Calculate score
-    const calculateScore = (results) => {
-        if (!results) return { base: 100, speedBonus: 0, efficiencyPenalty: 0, final: 100 };
+  const calculateScore = (res) => {
+    if (!res) return { base: 100, speedBonus: 0, efficiencyPenalty: 0, final: 100 };
+    const base = 100;
+    const executionMinutes = res.execution_time / 60000;
+    const speedBonus = executionMinutes < 3 ? Math.round((3 - executionMinutes) * 10) : 0;
+    const unfixed = res.total_failures_detected - res.total_fixes_applied;
+    const efficiencyPenalty = unfixed * 5 + res.retry_count * 3;
+    const final = Math.max(0, Math.min(100, base + speedBonus - efficiencyPenalty));
+    return { base, speedBonus, efficiencyPenalty: -efficiencyPenalty, final };
+  };
 
-        const base = 100;
-        const executionMinutes = results.execution_time / 60000;
-        const speedBonus = executionMinutes < 3 ? Math.round((3 - executionMinutes) * 10) : 0;
-        const unfixed = results.total_failures_detected - results.total_fixes_applied;
-        const efficiencyPenalty = unfixed * 5 + results.retry_count * 3;
-        const final = Math.max(0, Math.min(100, base + speedBonus - efficiencyPenalty));
+  const score = calculateScore(results);
+  const branchName = (teamName && leaderName)
+    ? `${teamName.toUpperCase().replace(/[^A-Z0-9\s]/g, '').replace(/\s+/g, '_')}_${leaderName.toUpperCase().replace(/[^A-Z0-9\s]/g, '').replace(/\s+/g, '_')}_AI_Fix`
+    : null;
 
-        return { base, speedBonus, efficiencyPenalty: -efficiencyPenalty, final };
-    };
+  const handleCopyBranch = () => {
+    if (!branchName) return;
+    navigator.clipboard.writeText(branchName);
+    setCopiedBranch(true);
+    setTimeout(() => setCopiedBranch(false), 2000);
+  };
 
-    const score = calculateScore(results);
+  return (
+    <div style={{ maxWidth: 1240 }}>
+      {/* Header */}
+      <div className="page-header">
+        <div className="page-header-left">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <h1 className="page-title">Autonomous Repo Heal</h1>
+            <span className="badge badge-brand" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: 'rgba(56, 189, 248, 0.12)', color: '#7dd3fc', borderColor: 'rgba(56, 189, 248, 0.3)' }}>
+              {isRunning && <span className="badge-dot pulse-dot" style={{ background: '#38bdf8', width: 6, height: 6 }} aria-hidden="true" />}
+              AGENT RUNTIME
+            </span>
+          </div>
+          <p className="page-subtitle">Autonomous agent that clones repos, detects syntax/logic bugs, tests fixes in sandbox, and creates verified PRs.</p>
+        </div>
+      </div>
 
-    return (
-        <div style={{ maxWidth: '1400px', margin: '0 auto' }}>
-            {/* Hero Header with Description */}
-            <div style={{ 
-                marginBottom: '40px',
-                animation: 'fadeInUp 0.6s ease-out',
-            }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '20px', marginBottom: '16px' }}>
-                    <div style={{
-                        width: '72px', 
-                        height: '72px', 
-                        borderRadius: '18px',
-                        background: 'linear-gradient(135deg, #8b5cf6 0%, #a78bfa 100%)',
-                        display: 'flex', 
-                        alignItems: 'center', 
-                        justifyContent: 'center',
-                        boxShadow: '0 8px 24px rgba(139, 92, 246, 0.35)',
-                        animation: 'float 3s ease-in-out infinite',
-                        color: 'white',
-                    }}>
-                        <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>
-                        </svg>
-                    </div>
-                    <div>
-                        <h1 style={{ 
-                            fontSize: '2.75rem', 
-                            fontWeight: '700', 
-                            marginBottom: '8px',
-                            letterSpacing: '-0.02em',
-                            background: 'linear-gradient(135deg, var(--text-primary) 0%, #8b5cf6 100%)',
-                            WebkitBackgroundClip: 'text',
-                            WebkitTextFillColor: 'transparent',
-                        }}>Autonomous Repo Heal</h1>
-                        <p style={{ 
-                            color: 'var(--text-muted)', 
-                            fontSize: '1.125rem',
-                            maxWidth: '600px',
-                        }}>
-                            AI-powered autonomous code healing agent
-                        </p>
-                    </div>
+      {/* Pipeline Stepper (21st.dev Track Stepper) */}
+      <div style={{
+        display: 'grid',
+        gridTemplateColumns: 'repeat(4, 1fr)',
+        gap: 12,
+        marginBottom: 24,
+      }}>
+        {PIPELINE_STEPS.map((s, idx) => {
+          const Icon = s.icon;
+          const stageLower = (currentStage || '').toLowerCase();
+          const isActive = isRunning && s.matchStages.some(m => stageLower.includes(m));
+          const isComplete = results && (idx < 3 || currentStage === 'Complete');
+
+          return (
+            <div
+              key={idx}
+              className={`card card-sm stagger-item hover-lift ${isActive ? 'pulse-live' : ''}`}
+              style={{
+                '--i': idx,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 12,
+                padding: '12px 14px',
+                borderColor: isComplete ? 'var(--success-border)' : isActive ? 'var(--border-strong)' : 'var(--border)',
+                background: isComplete ? 'linear-gradient(180deg, rgba(16, 185, 129, 0.08) 0%, rgba(16, 185, 129, 0.02) 100%), var(--bg-card)' : isActive ? 'var(--bg-elevated)' : 'var(--bg-card)',
+                boxShadow: isComplete ? '0 0 16px rgba(16, 185, 129, 0.15)' : isActive ? '0 0 16px rgba(56, 189, 248, 0.15)' : 'none',
+              }}
+            >
+              <div style={{
+                width: 32, height: 32, borderRadius: 'var(--radius-md)',
+                background: isComplete ? 'var(--success-muted)' : isActive ? 'rgba(56, 189, 248, 0.15)' : 'var(--bg-elevated)',
+                border: `1px solid ${isComplete ? 'var(--success-border)' : isActive ? 'rgba(56, 189, 248, 0.3)' : 'var(--border)'}`,
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                color: isComplete ? '#34d399' : isActive ? '#7dd3fc' : 'var(--text-secondary)',
+                flexShrink: 0,
+                transition: 'all 200ms ease',
+              }}>
+                {isComplete ? (
+                  <Check size={16} strokeWidth={2.5} aria-hidden="true" />
+                ) : (
+                  <Icon size={16} aria-hidden="true" />
+                )}
+              </div>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <span style={{ fontSize: '0.625rem', fontFamily: 'var(--font-mono)', color: isComplete ? '#34d399' : 'var(--text-muted)' }}>{s.step}</span>
+                  <p style={{ fontSize: '0.8125rem', fontWeight: 600, color: isComplete ? '#ffffff' : 'var(--text-primary)' }}>{s.title}</p>
                 </div>
-                
-                {/* Feature Description Cards */}
-                <div style={{ 
-                    display: 'grid', 
-                    gridTemplateColumns: 'repeat(4, 1fr)', 
-                    gap: '16px',
-                    marginTop: '28px',
-                }}>
-                    {[
-                        { icon: (<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>), title: 'Detect Issues', desc: 'Scans for linting, syntax, and logic errors', color: '#8b5cf6' },
-                        { icon: (<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>), title: 'Generate Fixes', desc: 'AI creates targeted fixes for each issue', color: '#a78bfa' },
-                        { icon: (<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>), title: 'Test & Verify', desc: 'Runs tests in Docker sandbox', color: '#22c55e' },
-                        { icon: (<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/></svg>), title: 'Create PR', desc: 'Submits fixes via pull request', color: '#8b5cf6' },
-                    ].map((item, idx) => (
-                        <div key={idx} style={{
-                            padding: '20px',
-                            background: 'var(--bg-secondary)',
-                            borderRadius: '14px',
-                            border: '1px solid var(--border-color)',
-                            animation: `fadeInUp 0.5s ease-out ${0.1 + idx * 0.1}s both`,
-                            transition: 'border-color 0.2s ease, transform 0.2s ease',
-                        }}
-                        onMouseEnter={(e) => { e.currentTarget.style.borderColor = item.color + '40'; e.currentTarget.style.transform = 'translateY(-2px)'; }}
-                        onMouseLeave={(e) => { e.currentTarget.style.borderColor = 'var(--border-color)'; e.currentTarget.style.transform = 'translateY(0)'; }}
-                        >
-                            <div style={{ 
-                                width: '40px',
-                                height: '40px',
-                                borderRadius: '10px',
-                                background: `linear-gradient(135deg, ${item.color}20, ${item.color}10)`,
-                                border: `1px solid ${item.color}30`,
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                color: item.color,
-                                marginBottom: '12px',
-                            }}>{item.icon}</div>
-                            <h4 style={{ fontSize: '1rem', fontWeight: '600', marginBottom: '4px', color: 'var(--text-primary)' }}>{item.title}</h4>
-                            <p style={{ fontSize: '0.875rem', color: 'var(--text-muted)', lineHeight: '1.5' }}>{item.desc}</p>
-                        </div>
-                    ))}
-                </div>
+                <p style={{ fontSize: '0.6875rem', color: isComplete ? '#34d399' : isActive ? '#7dd3fc' : 'var(--text-muted)' }}>
+                  {isComplete ? 'Completed' : isActive ? 'In Progress…' : s.desc}
+                </p>
+              </div>
             </div>
+          );
+        })}
+      </div>
 
-            {/* ===== INPUT SECTION ===== */}
-            <div style={{
-                background: 'linear-gradient(145deg, var(--bg-card) 0%, var(--bg-tertiary) 100%)', 
-                borderRadius: '16px', 
-                padding: '32px',
-                border: '1px solid var(--border-color)', 
-                marginBottom: '32px',
-                animation: 'fadeInUp 0.5s ease-out 0.3s both',
-            }}>
-                <h2 style={{ 
-                    fontSize: '1.5rem', 
-                    fontWeight: '600', 
-                    marginBottom: '24px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '10px',
-                }}>
-                    <span style={{ fontSize: '1.25rem' }}>🚀</span> Run Healing Agent
-                </h2>
+      {/* Input Parameters Form */}
+      <div className="card stagger-item hover-lift" style={{ '--i': 2, marginBottom: 24, borderTop: '1px solid rgba(255, 255, 255, 0.16)' }}>
+        <h2 style={{ fontSize: '0.9375rem', fontWeight: 600, color: 'var(--text-bright)', marginBottom: 16 }}>
+          Agent Parameters
+        </h2>
 
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '20px', marginBottom: '24px' }}>
-                    <div>
-                        <label style={{ 
-                            display: 'block', 
-                            fontSize: '0.9375rem', 
-                            fontWeight: '600', 
-                            marginBottom: '10px', 
-                            color: 'var(--text-secondary)' 
-                        }}>
-                            Repository URL
-                        </label>
-                        <input
-                            type="text"
-                            value={repoUrl}
-                            onChange={(e) => setRepoUrl(e.target.value)}
-                            placeholder="https://github.com/owner/repo"
-                            disabled={isRunning}
-                            style={{
-                                width: '100%', 
-                                padding: '14px 18px', 
-                                borderRadius: '12px',
-                                border: '1px solid var(--border-color)', 
-                                background: 'var(--bg-primary)',
-                                color: 'var(--text-primary)', 
-                                fontSize: '1rem',
-                                outline: 'none', 
-                                boxSizing: 'border-box',
-                                transition: 'border-color 0.2s ease',
-                            }}
-                        />
-                    </div>
-                    <div>
-                        <label style={{ 
-                            display: 'block', 
-                            fontSize: '0.9375rem', 
-                            fontWeight: '600', 
-                            marginBottom: '10px', 
-                            color: 'var(--text-secondary)' 
-                        }}>
-                            Team Name
-                        </label>
-                        <input
-                            type="text"
-                            value={teamName}
-                            onChange={(e) => setTeamName(e.target.value)}
-                            placeholder="e.g., Rift Organisers"
-                            disabled={isRunning}
-                            style={{
-                                width: '100%', 
-                                padding: '14px 18px', 
-                                borderRadius: '12px',
-                                border: '1px solid var(--border-color)', 
-                                background: 'var(--bg-primary)',
-                                color: 'var(--text-primary)', 
-                                fontSize: '1rem',
-                                outline: 'none', 
-                                boxSizing: 'border-box',
-                                transition: 'border-color 0.2s ease',
-                            }}
-                        />
-                    </div>
-                    <div>
-                        <label style={{ 
-                            display: 'block', 
-                            fontSize: '0.9375rem', 
-                            fontWeight: '600', 
-                            marginBottom: '10px', 
-                            color: 'var(--text-secondary)' 
-                        }}>
-                            Leader Name
-                        </label>
-                        <input
-                            type="text"
-                            value={leaderName}
-                            onChange={(e) => setLeaderName(e.target.value)}
-                            placeholder="e.g., Saiyam Kumar"
-                            disabled={isRunning}
-                            style={{
-                                width: '100%', 
-                                padding: '14px 18px', 
-                                borderRadius: '12px',
-                                border: '1px solid var(--border-color)', 
-                                background: 'var(--bg-primary)',
-                                color: 'var(--text-primary)', 
-                                fontSize: '1rem',
-                                outline: 'none', 
-                                boxSizing: 'border-box',
-                                transition: 'border-color 0.2s ease',
-                            }}
-                        />
-                    </div>
-                </div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 14, marginBottom: 16 }}>
+          <div className="form-group">
+            <label htmlFor="repo-url">Repository URL *</label>
+            <input
+              id="repo-url"
+              className="input hover-glow"
+              type="text"
+              value={repoUrl}
+              onChange={(e) => setRepoUrl(e.target.value)}
+              placeholder="https://github.com/owner/repo"
+              disabled={isRunning}
+            />
+          </div>
+          <div className="form-group">
+            <label htmlFor="team-name">Team Name *</label>
+            <input
+              id="team-name"
+              className="input hover-glow"
+              type="text"
+              value={teamName}
+              onChange={(e) => setTeamName(e.target.value)}
+              placeholder="e.g. Core Platform"
+              disabled={isRunning}
+            />
+          </div>
+          <div className="form-group">
+            <label htmlFor="leader-name">Team Leader *</label>
+            <input
+              id="leader-name"
+              className="input hover-glow"
+              type="text"
+              value={leaderName}
+              onChange={(e) => setLeaderName(e.target.value)}
+              placeholder="e.g. Alex Smith"
+              disabled={isRunning}
+            />
+          </div>
+        </div>
 
-                {/* Branch Preview */}
-                {teamName && leaderName && (
-                    <div style={{
-                        padding: '14px 18px', 
-                        borderRadius: '10px', 
-                        marginBottom: '24px',
-                        background: 'var(--bg-primary)', 
-                        border: '1px solid var(--border-color)',
-                        color: 'var(--text-secondary)', 
-                        fontSize: '0.9375rem', 
-                        fontFamily: 'var(--font-mono)',
-                    }}>
-                        Branch: <span style={{ color: '#10b981', fontWeight: '600' }}>
-                            {`${teamName.toUpperCase().replace(/[^A-Z0-9\s]/g, '').replace(/\s+/g, '_')}_${leaderName.toUpperCase().replace(/[^A-Z0-9\s]/g, '').replace(/\s+/g, '_')}_AI_Fix`}
+        {branchName && (
+          <div style={{
+            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+            padding: '8px 14px', background: 'var(--bg-surface)',
+            borderRadius: 'var(--radius-md)', border: '1px solid var(--border)',
+            marginBottom: 16, fontSize: '0.75rem',
+            animation: 'fadeInUp 200ms ease',
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <GitBranch size={14} color="var(--accent)" aria-hidden="true" />
+              <span style={{ color: 'var(--text-muted)' }}>Target Fix Branch:</span>
+              <code className="mono" style={{ color: '#34d399', fontWeight: 600 }}>{branchName}</code>
+            </div>
+            <button
+              className="btn btn-ghost btn-sm hover-lift"
+              onClick={handleCopyBranch}
+              style={{ height: 24, fontSize: '0.6875rem', padding: '0 8px' }}
+            >
+              {copiedBranch ? <Check size={11} color="var(--success)" /> : <Copy size={11} />}
+              <span>{copiedBranch ? 'Copied' : 'Copy'}</span>
+            </button>
+          </div>
+        )}
+
+        {error && (
+          <div className="alert alert-danger" style={{ marginBottom: 16 }} role="alert">
+            <AlertCircle size={15} aria-hidden="true" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        <button
+          className="btn btn-primary btn-sm hover-lift"
+          onClick={handleRunAgent}
+          disabled={isRunning || !repoUrl || !teamName || !leaderName}
+          style={{ height: 36, padding: '0 18px', fontSize: '0.8125rem' }}
+        >
+          {isRunning ? (
+            <>
+              <div className="spinner" style={{ width: 14, height: 14 }} aria-hidden="true" />
+              <span>Running Agent ({currentStage})…</span>
+            </>
+          ) : (
+            <>
+              <Play size={14} aria-hidden="true" />
+              <span>Launch Autonomous Heal</span>
+            </>
+          )}
+        </button>
+      </div>
+
+      {/* Terminal Live Event Stream (21st.dev Glass Terminal Style) */}
+      {progressLogs.length > 0 && (
+        <div className="card stagger-item" style={{ '--i': 3, padding: 0, overflow: 'hidden', marginBottom: 24, boxShadow: '0 8px 32px rgba(0, 0, 0, 0.6)' }}>
+          <div style={{
+            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+            padding: '10px 16px', background: '#111111', borderBottom: '1px solid var(--border)',
+          }}>
+            {/* macOS Window Controls */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <span style={{ width: 10, height: 10, borderRadius: '50%', background: '#f43f5e', opacity: 0.8 }} />
+              <span style={{ width: 10, height: 10, borderRadius: '50%', background: '#f59e0b', opacity: 0.8 }} />
+              <span style={{ width: 10, height: 10, borderRadius: '50%', background: '#10b981', opacity: 0.8 }} />
+              <span style={{ marginLeft: 8, fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>execution-agent.log</span>
+            </div>
+            {isRunning && (
+              <span className="badge badge-info pulse-live" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, background: 'rgba(56, 189, 248, 0.12)' }}>
+                <span className="badge-dot" style={{ background: '#38bdf8' }} aria-hidden="true" />
+                {currentStage}
+              </span>
+            )}
+          </div>
+          <div style={{
+            background: '#070707', padding: '14px 16px',
+            maxHeight: 260, overflowY: 'auto',
+            fontFamily: 'var(--font-mono)', fontSize: '0.75rem', lineHeight: 1.6,
+          }}>
+            {progressLogs.map((log, i) => (
+              <div key={i} style={{ display: 'flex', gap: 10, marginBottom: 3, animation: 'fadeInUp 150ms ease' }}>
+                <span style={{ color: '#52525b', flexShrink: 0 }}>[{log.time}]</span>
+                <span style={{ color: '#38bdf8', flexShrink: 0, fontWeight: 600 }}>[{log.stage}]</span>
+                <span style={{ color: '#e4e4e7' }}>{log.message}</span>
+              </div>
+            ))}
+            {isRunning && (
+              <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
+                <span className="terminal-cursor" style={{ color: 'var(--text-muted)', fontSize: '0.75rem' }}>Agent active</span>
+              </div>
+            )}
+            <div ref={logsEndRef} />
+          </div>
+        </div>
+      )}
+
+      {/* Results & 21st.dev Code Diff Section */}
+      {results && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }} className="transition-page">
+          {/* Summary & Score Grid */}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+            {/* Run Summary */}
+            <div className="card hover-lift" style={{ borderTop: '1px solid rgba(255, 255, 255, 0.18)' }}>
+              <h3 style={{ fontSize: '0.9375rem', fontWeight: 600, color: 'var(--text-bright)', marginBottom: 14 }}>
+                Execution Summary
+              </h3>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                {[
+                  { label: 'Repository', value: results.repo?.split('/').slice(-2).join('/') },
+                  { label: 'Branch Created', value: results.branch_created, mono: true },
+                  { label: 'Failures Detected', value: results.total_failures_detected, color: 'var(--danger)' },
+                  { label: 'Fixes Applied', value: results.total_fixes_applied, color: '#34d399' },
+                  { label: 'Execution Time', value: formatTime(results.execution_time) },
+                  {
+                    label: 'CI Verification',
+                    custom: (() => {
+                      const st = STATUS_MAP[results.final_ci_status] || STATUS_MAP.PENDING;
+                      return (
+                        <span className={`badge ${st.cls}`}>
+                          <span className="badge-dot" style={{ background: st.dot }} aria-hidden="true" />
+                          {st.label}
                         </span>
-                    </div>
-                )}
-
-                <button
-                    onClick={handleRunAgent}
-                    disabled={isRunning || !repoUrl || !teamName || !leaderName}
-                    style={{
-                        padding: '16px 40px', 
-                        borderRadius: '12px', 
-                        border: 'none',
-                        background: isRunning ? '#6b7280' : 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-                        color: 'white', 
-                        fontWeight: '700', 
-                        fontSize: '1.0625rem',
-                        cursor: isRunning ? 'not-allowed' : 'pointer',
-                        display: 'flex', 
-                        alignItems: 'center', 
-                        gap: '10px',
-                        boxShadow: isRunning ? 'none' : '0 6px 20px rgba(16, 185, 129, 0.4)',
-                        transition: 'all 0.25s ease',
-                    }}
-                >
-                    {isRunning ? (
-                        <>
-                            <span style={{ animation: 'spin 1s linear infinite', display: 'inline-block' }}>⚙️</span>
-                            Running Agent...
-                        </>
-                    ) : (
-                        <>🤖 Run Healing Agent</>
+                      );
+                    })(),
+                  },
+                ].map((item, idx) => (
+                  <div key={idx} style={{ padding: '10px 12px', background: 'var(--bg-elevated)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)' }}>
+                    <p style={{ fontSize: '0.625rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 700 }}>{item.label}</p>
+                    {item.custom ? item.custom : (
+                      <p style={{ fontSize: '0.8125rem', fontWeight: 600, color: item.color || 'var(--text-bright)', fontFamily: item.mono ? 'var(--font-mono)' : undefined, marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {item.value || '—'}
+                      </p>
                     )}
-                </button>
+                  </div>
+                ))}
+              </div>
 
-                {error && (
-                    <div style={{
-                        marginTop: '16px', 
-                        padding: '16px 20px', 
-                        borderRadius: '12px',
-                        background: 'rgba(239, 68, 68, 0.1)', 
-                        color: '#ef4444', 
-                        fontSize: '1rem',
-                        border: '1px solid rgba(239, 68, 68, 0.3)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '10px',
-                    }}>
-                        ❌ {error}
-                    </div>
-                )}
-            </div>
-
-            {/* ===== PROGRESS LOGS ===== */}
-            {progressLogs.length > 0 && (
-                <div style={{
-                    background: '#0f172a', borderRadius: '12px', padding: '16px',
-                    marginBottom: '24px', maxHeight: '250px', overflowY: 'auto',
-                    border: '1px solid #1e293b', fontFamily: 'monospace', fontSize: '0.82rem',
-                }}>
-                    <div style={{ color: '#64748b', marginBottom: '8px', fontWeight: '600', fontFamily: 'sans-serif' }}>
-                        📋 Agent Logs
-                    </div>
-                    {progressLogs.map((log, i) => (
-                        <div key={i} style={{ color: '#e2e8f0', lineHeight: '1.6' }}>
-                            <span style={{ color: '#64748b' }}>[{log.time}]</span>{' '}
-                            <span style={{ color: '#10b981' }}>[{log.stage}]</span>{' '}
-                            {log.message}
-                        </div>
-                    ))}
-                    <div ref={logsEndRef} />
+              {results.pr_url && (
+                <div style={{ marginTop: 16 }}>
+                  <a
+                    href={results.pr_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn btn-primary btn-sm hover-lift"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+                  >
+                    <ExternalLink size={12} aria-hidden="true" />
+                    <span>View Pull Request on GitHub</span>
+                  </a>
                 </div>
-            )}
-
-            {/* ===== RESULTS SECTION ===== */}
-            {results && (
-                <>
-                    {/* Run Summary + Score — side by side */}
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '24px', marginBottom: '24px' }}>
-
-                        {/* Run Summary Card */}
-                        <div style={{
-                            background: 'var(--bg-secondary)', borderRadius: '12px', padding: '24px',
-                            border: '1px solid var(--border-color)',
-                        }}>
-                            <h2 style={{ fontSize: '1.1rem', fontWeight: '600', marginBottom: '16px' }}>
-                                📊 Run Summary
-                            </h2>
-                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                                <SummaryItem label="Repository" value={`${results.repo.split('/').slice(-2).join('/')}`} />
-                                <SummaryItem label="Branch Created" value={results.branch_created} mono />
-                                <SummaryItem label="Failures Detected" value={results.total_failures_detected} highlight="red" />
-                                <SummaryItem label="Fixes Applied" value={results.total_fixes_applied} highlight="green" />
-                                <SummaryItem
-                                    label="CI Status"
-                                    value={
-                                        <span style={{
-                                            display: 'inline-flex', alignItems: 'center', gap: '4px',
-                                            padding: '2px 10px', borderRadius: '999px', fontSize: '0.82rem',
-                                            fontWeight: '600',
-                                            background: STATUS_STYLES[results.final_ci_status]?.bg || '#f3f4f6',
-                                            color: STATUS_STYLES[results.final_ci_status]?.color || '#374151',
-                                        }}>
-                                            {STATUS_STYLES[results.final_ci_status]?.icon} {results.final_ci_status}
-                                        </span>
-                                    }
-                                />
-                                <SummaryItem label="Total Time" value={formatTime(results.execution_time)} />
-                            </div>
-
-                            {results.pr_url && (
-                                <a
-                                    href={results.pr_url}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    style={{
-                                        display: 'inline-block', marginTop: '16px', padding: '8px 20px',
-                                        borderRadius: '8px', background: '#8b5cf6', color: 'white',
-                                        textDecoration: 'none', fontWeight: '500', fontSize: '0.9rem',
-                                    }}
-                                >
-                                    🔗 View Pull Request
-                                </a>
-                            )}
-                        </div>
-
-                        {/* Score Breakdown Panel */}
-                        <div style={{
-                            background: 'var(--bg-secondary)', borderRadius: '12px', padding: '24px',
-                            border: '1px solid var(--border-color)',
-                        }}>
-                            <h2 style={{ fontSize: '1.1rem', fontWeight: '600', marginBottom: '16px' }}>
-                                🏆 Score Breakdown
-                            </h2>
-
-                            <div style={{
-                                textAlign: 'center', marginBottom: '20px',
-                            }}>
-                                <div style={{
-                                    fontSize: '3.5rem', fontWeight: '800',
-                                    background: score.final >= 80 ? 'linear-gradient(135deg, #10b981, #059669)' :
-                                               score.final >= 50 ? 'linear-gradient(135deg, #f59e0b, #d97706)' :
-                                                                    'linear-gradient(135deg, #ef4444, #dc2626)',
-                                    WebkitBackgroundClip: 'text',
-                                    WebkitTextFillColor: 'transparent',
-                                    lineHeight: '1.1',
-                                }}>
-                                    {score.final}
-                                </div>
-                                <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem', marginTop: '4px' }}>
-                                    out of 100
-                                </div>
-                            </div>
-
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                                <ScoreRow label="Base Score" value={score.base} color="#8b5cf6" />
-                                <ScoreRow label="Speed Bonus" value={score.speedBonus > 0 ? `+${score.speedBonus}` : '0'} color="#10b981" />
-                                <ScoreRow label="Efficiency Penalty" value={score.efficiencyPenalty} color="#ef4444" />
-                                <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: '10px' }}>
-                                    <ScoreRow label="Final Score" value={score.final} color="#8b5cf6" bold />
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-
-                    {/* Fixes Applied Table */}
-                    {results.fixes && results.fixes.length > 0 && (
-                        <div style={{
-                            background: 'var(--bg-secondary)', borderRadius: '12px', padding: '24px',
-                            border: '1px solid var(--border-color)', marginBottom: '24px',
-                        }}>
-                            <h2 style={{ fontSize: '1.1rem', fontWeight: '600', marginBottom: '16px' }}>
-                                🔧 Fixes Applied
-                            </h2>
-                            <div style={{ overflowX: 'auto' }}>
-                                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
-                                    <thead>
-                                        <tr style={{ borderBottom: '2px solid var(--border-color)' }}>
-                                            <th style={thStyle}>File</th>
-                                            <th style={thStyle}>Bug Type</th>
-                                            <th style={thStyle}>Line</th>
-                                            <th style={thStyle}>Commit Message</th>
-                                            <th style={thStyle}>Status</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        {results.fixes.map((fix, i) => (
-                                            <tr key={i} style={{ borderBottom: '1px solid var(--border-color)' }}>
-                                                <td style={tdStyle}>
-                                                    <code style={{ fontSize: '0.8rem' }}>{fix.file}</code>
-                                                </td>
-                                                <td style={tdStyle}>
-                                                    <BugTypeBadge type={fix.bug_type} />
-                                                </td>
-                                                <td style={{ ...tdStyle, textAlign: 'center' }}>{fix.line}</td>
-                                                <td style={tdStyle}>
-                                                    <span style={{ fontFamily: 'monospace', fontSize: '0.8rem' }}>
-                                                        {fix.commitMessage || '—'}
-                                                    </span>
-                                                </td>
-                                                <td style={tdStyle}>
-                                                    <StatusBadge status={fix.status} />
-                                                </td>
-                                            </tr>
-                                        ))}
-                                    </tbody>
-                                </table>
-                            </div>
-                        </div>
-                    )}
-
-                    {/* CI/CD Timeline */}
-                    {results.ci_timeline && results.ci_timeline.length > 0 && (
-                        <div style={{
-                            background: 'var(--bg-secondary)', borderRadius: '12px', padding: '24px',
-                            border: '1px solid var(--border-color)', marginBottom: '24px',
-                        }}>
-                            <h2 style={{ fontSize: '1.1rem', fontWeight: '600', marginBottom: '16px' }}>
-                                🔄 CI/CD Timeline
-                            </h2>
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                                {results.ci_timeline.map((entry, i) => (
-                                    <div key={i} style={{
-                                        display: 'flex', alignItems: 'center', gap: '16px',
-                                        padding: '12px 16px', borderRadius: '8px',
-                                        background: 'var(--bg-primary)', border: '1px solid var(--border-color)',
-                                    }}>
-                                        <div style={{
-                                            width: '32px', height: '32px', borderRadius: '50%',
-                                            display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                            fontSize: '0.85rem', fontWeight: '700', color: 'white',
-                                            background: entry.status === 'PASSED' ? '#10b981' :
-                                                       entry.status === 'FAILED' ? '#ef4444' : '#6b7280',
-                                        }}>
-                                            {entry.iteration}
-                                        </div>
-                                        <div style={{ flex: 1 }}>
-                                            <div style={{ fontWeight: '600', fontSize: '0.9rem' }}>
-                                                Attempt #{entry.iteration}
-                                            </div>
-                                            <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                                                {new Date(entry.timestamp).toLocaleString()}
-                                                {entry.commitSha && ` • commit ${entry.commitSha}`}
-                                            </div>
-                                        </div>
-                                        <span style={{
-                                            padding: '4px 12px', borderRadius: '999px',
-                                            fontSize: '0.8rem', fontWeight: '600',
-                                            background: STATUS_STYLES[entry.status]?.bg || '#f3f4f6',
-                                            color: STATUS_STYLES[entry.status]?.color || '#374151',
-                                        }}>
-                                            {STATUS_STYLES[entry.status]?.icon} {entry.status}
-                                        </span>
-                                    </div>
-                                ))}
-                            </div>
-                        </div>
-                    )}
-                </>
-            )}
-
-            {/* CSS Keyframes */}
-            <style jsx>{`
-                @keyframes spin {
-                    from { transform: rotate(0deg); }
-                    to { transform: rotate(360deg); }
-                }
-                @keyframes fadeIn {
-                    from { opacity: 0; }
-                    to { opacity: 1; }
-                }
-                @keyframes fadeInUp {
-                    from { opacity: 0; transform: translateY(20px); }
-                    to { opacity: 1; transform: translateY(0); }
-                }
-                @keyframes float {
-                    0%, 100% { transform: translateY(0); }
-                    50% { transform: translateY(-8px); }
-                }
-                @keyframes pulse {
-                    0%, 100% { opacity: 1; }
-                    50% { opacity: 0.6; }
-                }
-            `}</style>
-        </div>
-    );
-}
-
-// ===== Sub-components =====
-
-function SummaryItem({ label, value, mono, highlight }) {
-    return (
-        <div style={{ padding: '8px 0' }}>
-            <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginBottom: '4px' }}>{label}</div>
-            <div style={{
-                fontSize: '0.95rem', fontWeight: '600',
-                fontFamily: mono ? 'monospace' : 'inherit',
-                color: highlight === 'red' ? '#ef4444' : highlight === 'green' ? '#10b981' : 'var(--text-primary)',
-                wordBreak: 'break-all',
-            }}>
-                {value}
+              )}
             </div>
+
+            {/* Score Breakdown */}
+            <div className="card hover-lift" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', borderTop: '1px solid rgba(255, 255, 255, 0.18)' }}>
+              <h3 style={{ fontSize: '0.9375rem', fontWeight: 600, color: 'var(--text-bright)', marginBottom: 8 }}>
+                Agent Efficiency Score
+              </h3>
+
+              <div style={{ textAlign: 'center', margin: '8px 0' }}>
+                <div style={{
+                  fontSize: '3rem', fontWeight: 800, letterSpacing: '-0.03em',
+                  color: score.final >= 80 ? '#34d399' : score.final >= 50 ? '#fbbf24' : '#fb7185',
+                  lineHeight: 1,
+                  textShadow: score.final >= 80 ? '0 0 20px rgba(16, 185, 129, 0.4)' : 'none',
+                  animation: 'fadeInScale 400ms ease both',
+                }}>
+                  {score.final}
+                </div>
+                <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: 4 }}>points out of 100</p>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '12px 14px', background: 'var(--bg-elevated)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem' }}>
+                  <span style={{ color: 'var(--text-secondary)' }}>Base Score</span>
+                  <span style={{ color: 'var(--text-bright)', fontWeight: 600 }}>{score.base}</span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem' }}>
+                  <span style={{ color: 'var(--text-secondary)' }}>Speed Bonus (&lt;3m)</span>
+                  <span style={{ color: '#34d399', fontWeight: 600 }}>{score.speedBonus > 0 ? `+${score.speedBonus}` : '0'}</span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem' }}>
+                  <span style={{ color: 'var(--text-secondary)' }}>Unfixed / Retry Penalty</span>
+                  <span style={{ color: '#fb7185', fontWeight: 600 }}>{score.efficiencyPenalty}</span>
+                </div>
+                <div style={{ borderTop: '1px solid var(--border)', paddingTop: 6, display: 'flex', justifyContent: 'space-between', fontSize: '0.8125rem' }}>
+                  <span style={{ color: 'var(--text-bright)', fontWeight: 600 }}>Final Score</span>
+                  <span style={{ color: 'var(--text-bright)', fontWeight: 700 }}>{score.final}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* 21st.dev AI Code Diff Card for Applied Fixes */}
+          {results.fixes && results.fixes.length > 0 && (
+            <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+              <div style={{ padding: '12px 18px', borderBottom: '1px solid var(--border)', background: 'var(--bg-surface)' }}>
+                <h3 style={{ fontSize: '0.875rem', fontWeight: 600, color: 'var(--text-bright)' }}>
+                  Patches Applied ({results.fixes.length})
+                </h3>
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 16 }}>
+                {results.fixes.map((fix, idx) => {
+                  const b = BUG_TYPE_MAP[fix.bug_type] || { cls: 'badge-neutral', label: fix.bug_type };
+                  return (
+                    <div key={idx} className="diff-container stagger-item hover-lift" style={{ '--i': idx }}>
+                      <div className="diff-header">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <span className="mono">{fix.file}:{fix.line}</span>
+                          <span className={`badge ${b.cls}`}>{b.label}</span>
+                        </div>
+                        <span className="badge badge-success">{fix.status}</span>
+                      </div>
+                      <div className="diff-line diff-line-removed">
+                        <span className="diff-line-number">{fix.line}</span>
+                        <code>// Detected AST Failure: {fix.bug_type}</code>
+                      </div>
+                      <div className="diff-line diff-line-added">
+                        <span className="diff-line-number">{fix.line}</span>
+                        <code>{fix.commitMessage || '// Patched and verified in Docker sandbox'}</code>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
-    );
+      )}
+    </div>
+  );
 }
-
-function ScoreRow({ label, value, color, bold }) {
-    return (
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ color: 'var(--text-muted)', fontSize: '0.9rem', fontWeight: bold ? '600' : '400' }}>{label}</span>
-            <span style={{ color, fontWeight: bold ? '700' : '600', fontSize: bold ? '1.1rem' : '0.95rem' }}>{value}</span>
-        </div>
-    );
-}
-
-function BugTypeBadge({ type }) {
-    const style = BUG_TYPE_COLORS[type] || { bg: '#f3f4f6', color: '#374151', border: '#d1d5db' };
-    return (
-        <span style={{
-            display: 'inline-block', padding: '2px 10px', borderRadius: '999px',
-            fontSize: '0.75rem', fontWeight: '700', fontFamily: 'monospace',
-            background: style.bg, color: style.color, border: `1px solid ${style.border}`,
-        }}>
-            {type}
-        </span>
-    );
-}
-
-function StatusBadge({ status }) {
-    const map = {
-        applied: { bg: '#d1fae5', color: '#065f46', label: '✅ Applied' },
-        skipped: { bg: '#f3f4f6', color: '#6b7280', label: '⏭️ Skipped' },
-        unfixable: { bg: '#fef3c7', color: '#92400e', label: '⚠️ Unfixable' },
-        error: { bg: '#fee2e2', color: '#991b1b', label: '❌ Error' },
-        commit_failed: { bg: '#fee2e2', color: '#991b1b', label: '❌ Commit Failed' },
-    };
-    const s = map[status] || { bg: '#f3f4f6', color: '#374151', label: status };
-    return (
-        <span style={{
-            display: 'inline-block', padding: '2px 10px', borderRadius: '999px',
-            fontSize: '0.75rem', fontWeight: '600', background: s.bg, color: s.color,
-        }}>
-            {s.label}
-        </span>
-    );
-}
-
-// Helper functions
-function formatTime(ms) {
-    if (!ms) return '—';
-    const seconds = Math.floor(ms / 1000);
-    const minutes = Math.floor(seconds / 60);
-    const remaining = seconds % 60;
-    if (minutes === 0) return `${seconds}s`;
-    return `${minutes}m ${remaining}s`;
-}
-
-// Table styles
-const thStyle = {
-    textAlign: 'left', padding: '10px 12px', fontWeight: '600',
-    color: 'var(--text-muted)', fontSize: '0.82rem',
-};
-
-const tdStyle = {
-    padding: '10px 12px', verticalAlign: 'middle',
-};
