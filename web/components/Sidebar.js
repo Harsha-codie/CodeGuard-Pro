@@ -2,207 +2,273 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import {
+  LayoutDashboard,
+  FolderGit2,
+  ShieldCheck,
+  Library,
+  Clock,
+  Wrench,
+  Plug,
+  Settings,
+  ChevronRight,
+  LogOut,
+  Sparkles,
+} from 'lucide-react';
 
-// Modern SVG Icons (Lucide-inspired)
-const icons = {
-    dashboard: (
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <rect x="3" y="3" width="7" height="9" rx="1" />
-            <rect x="14" y="3" width="7" height="5" rx="1" />
-            <rect x="14" y="12" width="7" height="9" rx="1" />
-            <rect x="3" y="16" width="7" height="5" rx="1" />
-        </svg>
-    ),
-    projects: (
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
-        </svg>
-    ),
-    rules: (
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-            <path d="m9 12 2 2 4-4" />
-        </svg>
-    ),
-    history: (
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <circle cx="12" cy="12" r="10" />
-            <polyline points="12 6 12 12 16 14" />
-        </svg>
-    ),
-    settings: (
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
-            <circle cx="12" cy="12" r="3" />
-        </svg>
-    ),
-    logo: (
-        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-            <path d="M12 8v4" />
-            <path d="M12 16h.01" />
-        </svg>
-    ),
-    heal: (
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M12 2a4 4 0 0 1 4 4v2a4 4 0 0 1-8 0V6a4 4 0 0 1 4-4z" />
-            <path d="M16 14H8l-2 8h12l-2-8z" />
-            <path d="M9 10h6" />
-            <path d="M12 7v6" />
-        </svg>
-    ),
-};
-
-const navItems = [
-    { name: 'Dashboard', href: '/dashboard', icon: 'dashboard' },
-    { name: 'Projects', href: '/projects', icon: 'projects' },
-    { name: 'Rules', href: '/rules', icon: 'rules' },
-    { name: 'Rule Templates', href: '/rules/templates', icon: 'rules' },
-    { name: 'Analysis History', href: '/history', icon: 'history' },
-    { name: 'Repo Heal', href: '/repo-heal', icon: 'heal' },
-    { name: 'Integrations', href: '/integrations', icon: 'projects' },
-    { name: 'Settings', href: '/settings', icon: 'settings' },
+const NAV_GROUPS = [
+  {
+    label: 'Overview',
+    items: [
+      { name: 'Dashboard',        href: '/dashboard',        icon: LayoutDashboard, shortcut: '⌘D' },
+      { name: 'Repositories',     href: '/projects',         icon: FolderGit2,      shortcut: '⌘P' },
+    ],
+  },
+  {
+    label: 'Compliance Engine',
+    items: [
+      { name: 'Rules',            href: '/rules',            icon: ShieldCheck,     shortcut: '⌘R', exact: false },
+      { name: 'Rule Library',     href: '/rules/templates',  icon: Library,         shortcut: '⌘L' },
+      { name: 'Analysis Logs',    href: '/history',          icon: Clock,           shortcut: '⌘H' },
+    ],
+  },
+  {
+    label: 'Automation',
+    items: [
+      { name: 'Repo Heal',        href: '/repo-heal',        icon: Wrench,          shortcut: '⌘A' },
+      { name: 'Integrations',     href: '/integrations',     icon: Plug,            shortcut: '⌘I' },
+    ],
+  },
+  {
+    label: 'System',
+    items: [
+      { name: 'Settings',         href: '/settings',         icon: Settings,        shortcut: '⌘,' },
+    ],
+  },
 ];
 
+function isNavActive(pathname, href, exact) {
+  if (exact === false) {
+    return pathname === href || (pathname.startsWith(href) && !pathname.startsWith('/rules/templates') && !pathname.startsWith('/rules/new'));
+  }
+  return pathname === href || pathname.startsWith(href + '/');
+}
+
+const sidebarStyles = `
+  .sidebar-container {
+    width: 236px;
+    height: 100vh;
+    background: #0d0d0d;
+    border-right: 1px solid rgba(255, 255, 255, 0.08);
+    display: flex;
+    flex-direction: column;
+    position: fixed;
+    left: 0;
+    top: 0;
+    z-index: 50;
+    overflow-y: auto;
+    box-shadow: 4px 0 24px rgba(0, 0, 0, 0.4);
+  }
+  .sidebar-nav-link {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 7px 10px;
+    border-radius: 7px;
+    text-decoration: none;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    color: #a1a1aa;
+    background: transparent;
+    border: 1px solid transparent;
+    margin-bottom: 2px;
+    transition: all 140ms cubic-bezier(0.16, 1, 0.3, 1);
+    position: relative;
+  }
+  .sidebar-nav-link:hover {
+    background: rgba(255, 255, 255, 0.04);
+    color: #ffffff;
+    transform: translateX(2px);
+  }
+  .sidebar-nav-link[aria-current="page"] {
+    font-weight: 600;
+    color: #ffffff;
+    background: linear-gradient(90deg, rgba(16, 185, 129, 0.12) 0%, rgba(255, 255, 255, 0.03) 100%);
+    border: 1px solid rgba(16, 185, 129, 0.28);
+    box-shadow: 0 0 16px -2px rgba(16, 185, 129, 0.2);
+  }
+  .sidebar-nav-link[aria-current="page"]::before {
+    content: '';
+    position: absolute;
+    left: -10px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 3px;
+    height: 18px;
+    border-radius: 0 3px 3px 0;
+    background: #10b981;
+    box-shadow: 0 0 8px #10b981;
+  }
+  .sidebar-shortcut {
+    font-family: var(--font-mono);
+    font-size: 0.625rem;
+    color: #52525b;
+    padding: 1px 4px;
+    border-radius: 3px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.05);
+    opacity: 0;
+    transition: opacity 140ms ease;
+  }
+  .sidebar-nav-link:hover .sidebar-shortcut {
+    opacity: 1;
+  }
+`;
+
 export default function Sidebar() {
-    const pathname = usePathname();
+  const pathname = usePathname();
 
-    return (
-        <aside style={{
-            width: '280px',
-            height: '100vh',
-            background: 'var(--bg-secondary)',
-            borderRight: '1px solid var(--border-color)',
+  return (
+    <aside aria-label="Main navigation" className="sidebar-container">
+      <style>{sidebarStyles}</style>
+
+      {/* Workspace Header */}
+      <div style={{
+        padding: '16px 14px 14px',
+        borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+        flexShrink: 0,
+      }}>
+        <Link href="/dashboard" style={{ display: 'flex', alignItems: 'center', gap: '10px', textDecoration: 'none' }}>
+          <div style={{
+            width: '30px',
+            height: '30px',
+            borderRadius: '7px',
+            background: 'linear-gradient(135deg, #ffffff 0%, #e4e4e7 100%)',
             display: 'flex',
-            flexDirection: 'column',
-            position: 'fixed',
-            left: 0,
-            top: 0,
+            alignItems: 'center',
+            justifyContent: 'center',
+            flexShrink: 0,
+            boxShadow: '0 2px 8px rgba(255, 255, 255, 0.2)',
+          }}>
+            <ShieldCheck size={17} color="#09090b" strokeWidth={2.4} aria-hidden="true" />
+          </div>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <p style={{
+                fontSize: '0.875rem',
+                fontWeight: '700',
+                color: '#ffffff',
+                letterSpacing: '-0.015em',
+                lineHeight: 1.2,
+              }}>
+                CodeGuard
+              </p>
+              <span className="badge badge-brand" style={{ fontSize: '0.5625rem', padding: '1px 5px', height: '15px', lineHeight: '13px', background: 'rgba(16, 185, 129, 0.15)', color: '#34d399', borderColor: 'rgba(16, 185, 129, 0.3)' }}>
+                PRO
+              </span>
+            </div>
+            <p style={{ fontSize: '0.6875rem', color: '#71717a', marginTop: '2px' }}>
+              Security & Compliance
+            </p>
+          </div>
+        </Link>
+      </div>
+
+      {/* Navigation Sections */}
+      <nav style={{ flex: 1, padding: '14px 10px', overflowY: 'auto' }} aria-label="Sidebar routes">
+        {NAV_GROUPS.map((group, groupIdx) => (
+          <div key={group.label} className="stagger-item" style={{ '--i': groupIdx, marginBottom: '18px' }}>
+            <p style={{
+              fontSize: '0.625rem',
+              fontWeight: '700',
+              color: '#52525b',
+              textTransform: 'uppercase',
+              letterSpacing: '0.08em',
+              padding: '2px 8px',
+              marginBottom: '5px',
+            }}>
+              {group.label}
+            </p>
+
+            {group.items.map((item) => {
+              const active = isNavActive(pathname, item.href, item.exact);
+              const Icon = item.icon;
+              return (
+                <Link
+                  key={item.name}
+                  href={item.href}
+                  aria-current={active ? 'page' : undefined}
+                  className="sidebar-nav-link"
+                >
+                  <Icon
+                    size={15}
+                    strokeWidth={active ? 2.2 : 1.75}
+                    style={{ flexShrink: 0, opacity: active ? 1 : 0.7, color: active ? '#10b981' : 'inherit' }}
+                    aria-hidden="true"
+                  />
+                  <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {item.name}
+                  </span>
+                  {item.shortcut && (
+                    <span className="sidebar-shortcut" aria-hidden="true">{item.shortcut}</span>
+                  )}
+                  {active && (
+                    <span className="pulse-dot" style={{ width: 5, height: 5, background: '#10b981', flexShrink: 0 }} aria-hidden="true" />
+                  )}
+                </Link>
+              );
+            })}
+          </div>
+        ))}
+      </nav>
+
+      {/* User Section / Footer */}
+      <div style={{
+        padding: '10px 10px 12px',
+        borderTop: '1px solid rgba(255, 255, 255, 0.06)',
+        flexShrink: 0,
+      }}>
+        <div style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '8px',
+          padding: '7px 9px',
+          borderRadius: '7px',
+          background: 'rgba(255, 255, 255, 0.03)',
+          border: '1px solid rgba(255, 255, 255, 0.06)',
+          boxShadow: 'inset 0 1px 0 0 rgba(255, 255, 255, 0.04)',
         }}>
-            {/* Logo */}
-            <div style={{
-                padding: '28px 24px',
-                borderBottom: '1px solid var(--border-color)',
-            }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-                    <div style={{
-                        width: '48px',
-                        height: '48px',
-                        borderRadius: '14px',
-                        background: 'linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        color: 'white',
-                        boxShadow: '0 4px 12px rgba(99, 102, 241, 0.3)',
-                    }}>
-                        {icons.logo}
-                    </div>
-                    <div>
-                        <h1 style={{ fontSize: '1.375rem', fontWeight: '700', letterSpacing: '-0.02em' }}>
-                            CodeGuard
-                        </h1>
-                        <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '3px' }}>
-                            Compliance Platform
-                        </p>
-                    </div>
-                </div>
-            </div>
-
-            {/* Navigation */}
-            <nav style={{ padding: '20px 16px', flex: 1 }}>
-                <p style={{
-                    fontSize: '0.75rem',
-                    color: 'var(--text-muted)',
-                    textTransform: 'uppercase',
-                    letterSpacing: '0.08em',
-                    padding: '8px 16px',
-                    marginBottom: '8px',
-                    fontWeight: '600',
-                }}>
-                    Menu
-                </p>
-                {navItems.map((item) => {
-                    const isActive = pathname?.startsWith(item.href);
-                    return (
-                        <Link
-                            key={item.name}
-                            href={item.href}
-                            style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: '14px',
-                                padding: '14px 18px',
-                                borderRadius: 'var(--radius-md)',
-                                textDecoration: 'none',
-                                color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)',
-                                background: isActive ? 'linear-gradient(135deg, rgba(99, 102, 241, 0.15), rgba(139, 92, 246, 0.1))' : 'transparent',
-                                marginBottom: '6px',
-                                fontSize: '1rem',
-                                fontWeight: isActive ? '500' : '400',
-                                transition: 'all 0.2s ease',
-                                border: isActive ? '1px solid rgba(99, 102, 241, 0.2)' : '1px solid transparent',
-                            }}
-                        >
-                            <span style={{
-                                opacity: isActive ? 1 : 0.7,
-                                display: 'flex',
-                                alignItems: 'center',
-                            }}>
-                                {icons[item.icon]}
-                            </span>
-                            {item.name}
-                        </Link>
-                    );
-                })}
-            </nav>
-
-            {/* User Section */}
-            <div style={{
-                padding: '20px',
-                borderTop: '1px solid var(--border-color)',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '14px',
-            }}>
-                <div style={{
-                    width: '44px',
-                    height: '44px',
-                    borderRadius: '50%',
-                    background: 'linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    fontWeight: '600',
-                    fontSize: '1rem',
-                    color: 'white',
-                    boxShadow: '0 4px 12px rgba(99, 102, 241, 0.25)',
-                }}>
-                    A
-                </div>
-                <div style={{ flex: 1 }}>
-                    <p style={{ fontSize: '1rem', fontWeight: '500' }}>Admin User</p>
-                    <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>admin@company.com</p>
-                </div>
-                <button style={{
-                    background: 'none',
-                    border: 'none',
-                    color: 'var(--text-muted)',
-                    cursor: 'pointer',
-                    padding: '10px',
-                    borderRadius: 'var(--radius-sm)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    transition: 'all 0.2s ease',
-                }}>
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                        <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
-                        <polyline points="16 17 21 12 16 7" />
-                        <line x1="21" y1="12" x2="9" y2="12" />
-                    </svg>
-                </button>
-            </div>
-        </aside>
-    );
+          <div style={{
+            width: '24px',
+            height: '24px',
+            borderRadius: '5px',
+            background: 'linear-gradient(135deg, #27272a 0%, #18181b 100%)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            fontSize: '0.6875rem',
+            fontWeight: '700',
+            color: '#f4f4f5',
+            flexShrink: 0,
+            border: '1px solid rgba(255, 255, 255, 0.1)',
+          }} aria-hidden="true">
+            A
+          </div>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <p style={{ fontSize: '0.75rem', fontWeight: '600', color: '#f4f4f5', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              Admin Workspace
+            </p>
+          </div>
+          <button
+            className="icon-btn hover-glow"
+            title="Sign out"
+            aria-label="Sign out"
+            style={{ width: 22, height: 22 }}
+          >
+            <LogOut size={12} aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+    </aside>
+  );
 }
