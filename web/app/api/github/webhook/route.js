@@ -4,6 +4,7 @@ import { PrismaClient } from '@prisma/client';
 import { Octokit } from 'octokit';
 import { getInstallationOctokit } from '../../../../lib/github-app';
 import { rateLimitStrict } from '../../../../lib/rate-limit';
+import { generateGeminiText } from '../../../../lib/gemini-client';
 
 // AST-based analyzer for precise code analysis
 let astAnalyzer = null;
@@ -34,17 +35,192 @@ const DEFAULT_SECURITY_RULES = [
     { description: 'Avoid document.write() as it can overwrite the entire DOM - XSS risk', language: 'javascript', treeSitterQuery: '(call_expression) @document_write', severity: 'WARNING' },
 ];
 
+/**
+ * Generate an AI-powered single-line fix using Gemini.
+ * Returns the corrected line(s) of code for use in a GitHub suggestion block,
+ * or null if AI is unavailable or fails.
+ * 
+ * @param {Object} violation - { filePath, line, message, snippet, ruleName }
+ * @param {string} fileContent - Full content of the affected file
+ * @returns {Promise<string|null>} - The fixed line(s) for a suggestion block
+ */
+async function generateAILineFix(violation, fileContent) {
+    const lines = fileContent ? fileContent.split('\n') : [];
+    const lineIdx = violation.line - 1;
+    if (lineIdx < 0 || lineIdx >= lines.length) return null;
+
+    const originalLine = lines[lineIdx];
+    const originalIndent = originalLine.match(/^(\s*)/)?.[1] || '';
+
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (apiKey) {
+        // Get 5 lines of context around the violation for better AI understanding
+        const contextStart = Math.max(0, lineIdx - 3);
+        const contextEnd = Math.min(lines.length, lineIdx + 4);
+        const context = lines.slice(contextStart, contextEnd)
+            .map((l, i) => `${contextStart + i + 1}${contextStart + i === lineIdx ? ' >>>' : '    '}: ${l}`)
+            .join('\n');
+
+        const prompt = `You are a code security fix assistant. Fix ONLY the single line of code that has the violation.
+
+FILE: ${violation.filePath}
+LINE ${violation.line}: ${originalLine}
+VIOLATION: ${violation.ruleName} — ${violation.message}
+
+CONTEXT:
+${context}
+
+RULES:
+- Return ONLY the fixed replacement for line ${violation.line}
+- Keep the same indentation and style
+- Fix the security/quality issue described
+- Do NOT add comments, explanations, or extra lines
+- Do NOT wrap in code fences or quotes
+- Return EXACTLY one line (the fixed version of line ${violation.line})
+
+FIXED LINE:`;
+
+        try {
+            const generated = await generateGeminiText({
+                apiKey,
+                prompt,
+                models: ['gemini-3.1-flash-lite', 'gemini-3.5-flash', 'gemini-flash-latest'],
+                generationConfig: {
+                    temperature: 0.1,
+                    maxOutputTokens: 512,
+                    thinkingConfig: { thinkingBudget: 0 },
+                },
+                timeoutMs: 12000,
+            });
+
+            // Clean up: remove code fences if AI added them, then keep one line.
+            const cleaned = generated.text
+                .replace(/^```[\w-]*\n?/, '')
+                .replace(/\n?```$/, '')
+                .trim();
+            const firstLine = cleaned.split('\n')
+                .find((line) => line.trim().length > 0)
+                ?.replace(/^\d+\s*[:>]\s*/, '')
+                .trim();
+            const fixedLine = firstLine ? originalIndent + firstLine : '';
+
+            if (firstLine && firstLine !== originalLine.trim() && firstLine.length <= originalLine.length * 5) {
+                console.log(`[AI-Fix] (${generated.model}) Generated fix for ${violation.filePath}:${violation.line}`);
+                return fixedLine;
+            }
+        } catch (err) {
+            console.warn(`[AI-Fix] Gemini unavailable for ${violation.filePath}:${violation.line}:`, err.message);
+        }
+    }
+
+    // Rule-based fallback if AI is unavailable or fails
+    const ruleName = (violation.ruleName || '').toLowerCase();
+    const lineText = originalLine.trim();
+
+    // SQL injection fallback
+    if (ruleName.includes('sql') || violation.message?.toLowerCase().includes('sql')) {
+        if (/(\+|concat)/i.test(lineText) && /(SELECT|INSERT|UPDATE|DELETE)/i.test(lineText)) {
+            const fixed = originalLine.replace(/\s*\+\s*[a-zA-Z0-9_.]+(\s*;)?$/, ' = ?;$1').replace(/\s*=\s*\?;\s*;/, ' = ?;');
+            if (fixed !== originalLine) {
+                return fixed;
+            }
+            return `${originalIndent}// PreparedStatement query: use parameterized SQL with ? placeholders`;
+        }
+    }
+
+    // Hardcoded password fallback
+    if (ruleName.includes('password') || ruleName.includes('secret') || violation.message?.toLowerCase().includes('password')) {
+        const ext = violation.filePath.split('.').pop()?.toLowerCase();
+        if (ext === 'java') {
+            return originalLine.replace(/["'][^"']+["']/, 'System.getenv("DB_PASSWORD")');
+        } else if (ext === 'py') {
+            return originalLine.replace(/["'][^"']+["']/, 'os.environ.get("DB_PASSWORD")');
+        } else {
+            return originalLine.replace(/["'][^"']+["']/, 'process.env.DB_PASSWORD');
+        }
+    }
+
+    return null;
+}
+
+async function startCodeGuardCheck(octokit, { owner, repo, sha }) {
+    try {
+        const { data } = await octokit.rest.checks.create({
+            owner,
+            repo,
+            name: 'CodeGuard / Security Analysis',
+            head_sha: sha,
+            status: 'in_progress',
+            started_at: new Date().toISOString(),
+        });
+        console.log(`[CodeGuard] Check run started: ${data.id}`);
+        return data.id;
+    } catch (error) {
+        // A PAT or GitHub App without checks:write cannot create a check run.
+        // Commit statuses remain the compatibility fallback.
+        console.warn('[CodeGuard] Check run unavailable:', error.message);
+        return null;
+    }
+}
+
+async function finishCodeGuardCheck(octokit, { owner, repo, checkRunId, conclusion, summary }) {
+    if (!checkRunId) return;
+    try {
+        await octokit.rest.checks.update({
+            owner,
+            repo,
+            check_run_id: checkRunId,
+            status: 'completed',
+            conclusion,
+            completed_at: new Date().toISOString(),
+            output: {
+                title: conclusion === 'success' ? 'CodeGuard analysis passed' : 'CodeGuard analysis found issues',
+                summary,
+            },
+        });
+        console.log(`[CodeGuard] Check run completed: ${conclusion}`);
+    } catch (error) {
+        console.warn('[CodeGuard] Check run update failed:', error.message);
+    }
+}
+
+async function publishConfigurationFailure({ repo, pr, installationId, reason }) {
+    try {
+        const octokit = await getInstallationOctokit(installationId);
+        await octokit.rest.repos.createCommitStatus({
+            owner: repo.owner.login,
+            repo: repo.name,
+            sha: pr.head.sha,
+            state: 'error',
+            description: `CodeGuard did not run: ${reason}`.slice(0, 140),
+            context: 'CodeGuard Pro / Security Analysis',
+        });
+        await octokit.rest.issues.createComment({
+            owner: repo.owner.login,
+            repo: repo.name,
+            issue_number: pr.number,
+            body: `## ⚠️ CodeGuard analysis did not run\n\n${reason}\n\nConfigure this repository in CodeGuard and ensure its GitHub webhook is active, then push a new commit or reopen the PR.`,
+        });
+    } catch (error) {
+        console.error('[CodeGuard] Could not publish configuration error:', error.message);
+    }
+}
+
+
 // Simple in-memory analysis (no Redis needed)
 async function runInlineAnalysis(jobData) {
     const { analysisId, repoOwner, repoName, prNumber, headSha, projectId, installationId } = jobData;
     
     console.log(`[InlineAnalysis] Starting for ${repoOwner}/${repoName}#${prNumber}`);
     
+    let octokit = null;
+    let checkRunId = null;
+
     try {
         // Analysis is already PENDING, we'll update to SUCCESS or FAILURE at the end
 
         // Get authenticated Octokit - uses Installation Token if available, falls back to PAT
-        const octokit = await getInstallationOctokit(installationId);
+        octokit = await getInstallationOctokit(installationId);
 
         // ── Set commit status to "pending" ──
         try {
@@ -60,6 +236,12 @@ async function runInlineAnalysis(jobData) {
         } catch (e) {
             console.log('[InlineAnalysis] Could not set pending status:', e.message);
         }
+
+        checkRunId = await startCodeGuardCheck(octokit, {
+            owner: repoOwner,
+            repo: repoName,
+            sha: headSha,
+        });
 
         // Get changed files
         const { data: files } = await octokit.rest.pulls.listFiles({
@@ -84,6 +266,7 @@ async function runInlineAnalysis(jobData) {
         };
 
         const allViolations = [];
+        const fileContentsMap = {}; // Cache file contents for AI fix generation
 
         for (const file of files) {
             if (file.status === 'removed') continue;
@@ -99,6 +282,7 @@ async function runInlineAnalysis(jobData) {
                     owner: repoOwner, repo: repoName, path: file.filename, ref: headSha
                 });
                 content = Buffer.from(data.content, 'base64').toString('utf-8');
+                fileContentsMap[file.filename] = content; // Cache for AI fixes
                 console.log(`[InlineAnalysis] Fetched ${file.filename} (${content.length} chars)`);
             } catch (e) {
                 console.log(`[InlineAnalysis] Could not fetch ${file.filename}: ${e.message}`);
@@ -122,16 +306,22 @@ async function runInlineAnalysis(jobData) {
                         console.log(`[AST] Found ${astResult.violations.length} violations in ${file.filename}`);
                         
                         for (const v of astResult.violations) {
+                            const rawSev = (v.severity || '').toString().toUpperCase();
+                            const mappedSeverity = (rawSev === 'CRITICAL' || rawSev === 'ERROR') ? 'CRITICAL' :
+                                                   (rawSev === 'HIGH') ? 'HIGH' :
+                                                   (rawSev === 'WARNING' || rawSev === 'WARN' || rawSev === 'MEDIUM') ? 'WARNING' :
+                                                   (rawSev === 'LOW') ? 'LOW' : 'INFO';
+
                             allViolations.push({
                                 ruleId: v.ruleId || 'ast-' + v.ruleName,
                                 ruleName: v.ruleName,
                                 message: v.message,
-                                severity: v.severity === 'error' ? 'CRITICAL' : 
-                                         v.severity === 'warning' ? 'WARNING' : 'INFO',
+                                category: v.category || 'security',
+                                severity: mappedSeverity,
                                 filePath: file.filename,
                                 line: v.line,
                                 snippet: v.snippet || v.lineText,
-                                fix: null, // AST violations don't have auto-fix yet
+                                fix: null, // AST violations will be enriched by AI fix or fallback
                                 engine: 'ast',
                             });
                         }
@@ -517,6 +707,16 @@ async function runInlineAnalysis(jobData) {
             console.error('[InlineAnalysis] Error setting commit status:', statusError.message);
         }
 
+        await finishCodeGuardCheck(octokit, {
+            owner: repoOwner,
+            repo: repoName,
+            checkRunId,
+            conclusion: allViolations.length > 0 ? 'failure' : 'success',
+            summary: allViolations.length > 0
+                ? `Found ${allViolations.length} compliance violation(s). See the pull request comments for details.`
+                : 'No compliance violations detected.',
+        });
+
         // Create violation records in DB
         for (const v of allViolations) {
             await prisma.violation.create({
@@ -533,8 +733,11 @@ async function runInlineAnalysis(jobData) {
         // Post to GitHub PR
         if (allViolations.length > 0) {
             // ═══════════════════════════════════════════════════════════════
-            // ENHANCED PR REVIEW COMMENTS
-            // Severity badges, category labels, structured formatting
+            // ENHANCED PR REVIEW COMMENTS — INLINE + SUMMARY
+            // GitHub's createReview API only accepts inline comments on lines
+            // that appear in the PR diff. We parse each file's patch to find
+            // which lines are valid for inline comments, then split violations
+            // into "inline-able" (in-diff) and "summary-only" (out-of-diff).
             // ═══════════════════════════════════════════════════════════════
             
             const getSeverityBadge = (severity) => {
@@ -560,106 +763,225 @@ async function runInlineAnalysis(jobData) {
                 }
             };
 
-            // Group violations by file for PR review, include fix suggestions
-            const reviewComments = allViolations.slice(0, 20).map(v => {
-                const severity = getSeverityBadge(v.severity);
-                const category = v.category || (v.engine === 'ast' ? 'security' : 'code-quality');
-                const categoryIcon = getCategoryIcon(category);
-                const engine = v.engine === 'ast' ? '`AST`' : '`Regex`';
+            // ── Build a map of diff-visible lines per file ──
+            // Parse the unified-diff patch from each file to find which
+            // lines on the RIGHT side (new file) are part of the diff.
+            const diffLinesByFile = {};
+            for (const file of files) {
+                if (!file.patch) continue;
+                const validLines = new Set();
+                const patchLines = file.patch.split('\n');
+                let currentLine = 0;
                 
-                let body = `${severity} ${categoryIcon} **${v.ruleName}**\n\n`;
-                body += `> ${v.message}\n\n`;
-                
-                // Code snippet with syntax highlighting
-                const lang = getLanguageForHighlight(v.filePath);
-                body += `**Detected Code:**\n\`\`\`${lang}\n${v.snippet}\n\`\`\`\n`;
-                
-                // Detection engine badge
-                body += `\n<sub>Detected by ${engine} engine</sub>\n`;
-                
-                // Add quick-fix suggestion if available
-                if (v.fix) {
-                    body += `\n---\n💡 **Suggested Fix:**\n\`\`\`suggestion\n${v.fix}\n\`\`\``;
+                for (const patchLine of patchLines) {
+                    // Hunk header: @@ -oldStart,oldCount +newStart,newCount @@
+                    const hunkMatch = patchLine.match(/^@@\s+-\d+(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/);
+                    if (hunkMatch) {
+                        currentLine = parseInt(hunkMatch[1], 10);
+                        continue;
+                    }
+                    
+                    if (patchLine.startsWith('+')) {
+                        // Added line — valid for inline comment
+                        validLines.add(currentLine);
+                        currentLine++;
+                    } else if (patchLine.startsWith('-')) {
+                        // Removed line — don't increment new-file line counter
+                    } else {
+                        // Context line (unchanged) — also valid for inline comment
+                        validLines.add(currentLine);
+                        currentLine++;
+                    }
                 }
                 
-                return { path: v.filePath, line: v.line, body };
-            });
+                diffLinesByFile[file.filename] = validLines;
+            }
+            
+            console.log('[InlineAnalysis] Diff line map built for', Object.keys(diffLinesByFile).length, 'files');
 
-            try {
-                await octokit.rest.pulls.createReview({
-                    owner: repoOwner,
-                    repo: repoName,
-                    pull_number: prNumber,
-                    commit_id: headSha,
-                    event: 'COMMENT',
-                    comments: reviewComments
+            // ── Split violations into inline-able vs summary-only ──
+            const inlineViolations = [];
+            const summaryOnlyViolations = [];
+            
+            for (const v of allViolations) {
+                const validLines = diffLinesByFile[v.filePath];
+                if (validLines && validLines.has(v.line)) {
+                    inlineViolations.push(v);
+                } else {
+                    summaryOnlyViolations.push(v);
+                }
+            }
+            
+            console.log(`[InlineAnalysis] Inline: ${inlineViolations.length}, Summary-only: ${summaryOnlyViolations.length}`);
+
+            // ── Build and post inline review comments ──
+            if (inlineViolations.length > 0) {
+                // Generate AI fixes for violations that don't have rule-based quick-fixes
+                console.log('[InlineAnalysis] Generating AI fixes for inline violations...');
+                const violationsToComment = inlineViolations.slice(0, 25);
+                
+                // Generate AI fixes in parallel (max 5 concurrent)
+                const aiFixes = {};
+                const violationsNeedingAI = violationsToComment.filter(v => !v.fix);
+                
+                // Process AI fixes in batches of 5 to avoid rate limiting
+                for (let i = 0; i < violationsNeedingAI.length; i += 5) {
+                    const batch = violationsNeedingAI.slice(i, i + 5);
+                    const results = await Promise.allSettled(
+                        batch.map(async (v) => {
+                            const fileContent = fileContentsMap[v.filePath];
+                            if (!fileContent) return null;
+                            const fix = await generateAILineFix(v, fileContent);
+                            return { key: `${v.filePath}:${v.line}`, fix };
+                        })
+                    );
+                    for (const result of results) {
+                        if (result.status === 'fulfilled' && result.value?.fix) {
+                            aiFixes[result.value.key] = result.value.fix;
+                        }
+                    }
+                }
+                
+                const aiFixCount = Object.keys(aiFixes).length;
+                console.log(`[AI-Fix] Generated ${aiFixCount} AI fixes for ${violationsNeedingAI.length} violations`);
+
+                const reviewComments = violationsToComment.map(v => {
+                    const severity = getSeverityBadge(v.severity);
+                    const category = v.category || (v.engine === 'ast' ? 'security' : 'code-quality');
+                    const categoryIcon = getCategoryIcon(category);
+                    const engine = v.engine === 'ast' ? '`AST`' : '`Regex`';
+                    
+                    let body = `${severity} ${categoryIcon} **${v.ruleName}**\n\n`;
+                    body += `> ${v.message}\n\n`;
+                    
+                    // Detection engine badge
+                    body += `<sub>Detected by ${engine} engine</sub>\n`;
+                    
+                    // Determine the fix to use: rule-based quick-fix or AI-generated fix
+                    const quickFix = v.fix;
+                    const aiFix = aiFixes[`${v.filePath}:${v.line}`];
+                    const fixToUse = quickFix || aiFix;
+                    const fixSource = quickFix ? 'Rule-based' : (aiFix ? '🤖 AI-generated' : null);
+                    
+                    // Add GitHub native suggestion block (renders as one-click "Apply suggestion")
+                    if (fixToUse) {
+                        body += `\n---\n💡 **${fixSource} Fix** _(click "Apply suggestion" to apply)_:\n\`\`\`suggestion\n${fixToUse}\n\`\`\``;
+                    }
+                    
+                    return {
+                        path: v.filePath,
+                        line: v.line,
+                        side: 'RIGHT',
+                        body,
+                    };
                 });
-                console.log('[InlineAnalysis] Posted review comments to PR');
-            } catch (reviewError) {
-                console.error('[InlineAnalysis] Error posting review:', reviewError.message);
-                // Fallback: post enhanced summary comment
+
                 try {
-                    // Group violations by severity
-                    const critical = allViolations.filter(v => v.severity === 'CRITICAL' || v.severity === 'HIGH');
-                    const warnings = allViolations.filter(v => v.severity === 'WARNING' || v.severity === 'MEDIUM');
-                    const info = allViolations.filter(v => v.severity === 'LOW' || v.severity === 'INFO' || !v.severity);
-                    
-                    // Group by file
-                    const byFile = {};
-                    allViolations.forEach(v => {
-                        if (!byFile[v.filePath]) byFile[v.filePath] = [];
-                        byFile[v.filePath].push(v);
-                    });
-                    
-                    let body = `## 🔍 CodeGuard Security Analysis\n\n`;
-                    body += `| Severity | Count |\n|----------|-------|\n`;
-                    body += `| 🔴 Critical/High | ${critical.length} |\n`;
-                    body += `| 🟡 Warning/Medium | ${warnings.length} |\n`;
-                    body += `| 🔵 Low/Info | ${info.length} |\n`;
-                    body += `| **Total** | **${allViolations.length}** |\n\n`;
-                    
-                    // Critical issues first
-                    if (critical.length > 0) {
-                        body += `### 🔴 Critical Issues (Require Immediate Attention)\n\n`;
-                        critical.slice(0, 5).forEach(v => {
-                            body += `- **\`${v.filePath}:${v.line}\`** - ${v.ruleName}\n`;
-                            body += `  > ${v.message.substring(0, 100)}${v.message.length > 100 ? '...' : ''}\n`;
-                        });
-                        if (critical.length > 5) body += `- _...and ${critical.length - 5} more critical issues_\n`;
-                        body += '\n';
-                    }
-                    
-                    // Warnings
-                    if (warnings.length > 0) {
-                        body += `### 🟡 Warnings\n\n`;
-                        warnings.slice(0, 5).forEach(v => {
-                            body += `- **\`${v.filePath}:${v.line}\`** - ${v.ruleName}\n`;
-                        });
-                        if (warnings.length > 5) body += `- _...and ${warnings.length - 5} more warnings_\n`;
-                        body += '\n';
-                    }
-                    
-                    // Files affected
-                    body += `### 📁 Files Affected\n\n`;
-                    Object.keys(byFile).slice(0, 5).forEach(file => {
-                        body += `- \`${file}\` (${byFile[file].length} issues)\n`;
-                    });
-                    if (Object.keys(byFile).length > 5) {
-                        body += `- _...and ${Object.keys(byFile).length - 5} more files_\n`;
-                    }
-                    
-                    body += `\n---\n<sub>🤖 Analyzed by CodeGuard Pro | [View Dashboard](${process.env.NEXTAUTH_URL || 'https://codeguard.dev'}/history)</sub>`;
-                    
-                    await octokit.rest.issues.createComment({
+                    await octokit.rest.pulls.createReview({
                         owner: repoOwner,
                         repo: repoName,
-                        issue_number: prNumber,
-                        body
+                        pull_number: prNumber,
+                        commit_id: headSha,
+                        event: 'COMMENT',
+                        comments: reviewComments,
                     });
-                    console.log('[InlineAnalysis] Posted summary comment to PR');
-                } catch (commentError) {
-                    console.error('[InlineAnalysis] Error posting comment:', commentError.message);
+                    console.log(`[InlineAnalysis] Posted ${reviewComments.length} inline review comments`);
+                } catch (reviewError) {
+                    console.error('[InlineAnalysis] Error posting inline review:', reviewError.message);
+                    // If inline fails, move all to summary
+                    summaryOnlyViolations.push(...inlineViolations);
                 }
+            }
+
+            // ── Post summary comment for out-of-diff violations ──
+            // Also posts if there were more violations than the inline limit (25)
+            const extraInline = inlineViolations.length > 25 ? inlineViolations.slice(25) : [];
+            const summaryViolations = [...summaryOnlyViolations, ...extraInline];
+            
+            // Always post a summary comment with the full analysis overview
+            try {
+                // Group violations by severity
+                const critical = allViolations.filter(v => v.severity === 'CRITICAL' || v.severity === 'HIGH');
+                const warnings = allViolations.filter(v => v.severity === 'WARNING' || v.severity === 'MEDIUM');
+                const info = allViolations.filter(v => v.severity === 'LOW' || v.severity === 'INFO' || !v.severity);
+                
+                // Group by file
+                const byFile = {};
+                allViolations.forEach(v => {
+                    if (!byFile[v.filePath]) byFile[v.filePath] = [];
+                    byFile[v.filePath].push(v);
+                });
+                
+                let body = `## 🔍 CodeGuard Security Analysis\n\n`;
+                body += `| Severity | Count |\n|----------|-------|\n`;
+                body += `| 🔴 Critical/High | ${critical.length} |\n`;
+                body += `| 🟡 Warning/Medium | ${warnings.length} |\n`;
+                body += `| 🔵 Low/Info | ${info.length} |\n`;
+                body += `| **Total** | **${allViolations.length}** |\n\n`;
+                
+                if (inlineViolations.length > 0) {
+                    body += `> 📌 **${inlineViolations.length}** violation(s) posted as inline comments on the affected lines.\n\n`;
+                }
+                
+                // Critical issues 
+                if (critical.length > 0) {
+                    body += `### 🔴 Critical Issues (Require Immediate Attention)\n\n`;
+                    critical.slice(0, 5).forEach(v => {
+                        body += `- **\`${v.filePath}:${v.line}\`** — ${v.ruleName}\n`;
+                        body += `  > ${v.message.substring(0, 120)}${v.message.length > 120 ? '...' : ''}\n`;
+                        if (v.fix) {
+                            body += `  💡 Fix available — see inline comment\n`;
+                        }
+                    });
+                    if (critical.length > 5) body += `- _...and ${critical.length - 5} more critical issues_\n`;
+                    body += '\n';
+                }
+                
+                // Warnings
+                if (warnings.length > 0) {
+                    body += `### 🟡 Warnings\n\n`;
+                    warnings.slice(0, 5).forEach(v => {
+                        body += `- **\`${v.filePath}:${v.line}\`** — ${v.ruleName}\n`;
+                    });
+                    if (warnings.length > 5) body += `- _...and ${warnings.length - 5} more warnings_\n`;
+                    body += '\n';
+                }
+                
+                // Out-of-diff violations detail
+                if (summaryViolations.length > 0) {
+                    body += `### 📄 Issues Outside Changed Lines\n\n`;
+                    body += `These violations were found in the file but are outside the lines changed in this PR:\n\n`;
+                    summaryViolations.slice(0, 8).forEach(v => {
+                        const severity = getSeverityBadge(v.severity);
+                        body += `- ${severity} **\`${v.filePath}:${v.line}\`** — ${v.ruleName}\n`;
+                        body += `  > \`${v.snippet}\`\n`;
+                    });
+                    if (summaryViolations.length > 8) {
+                        body += `- _...and ${summaryViolations.length - 8} more_\n`;
+                    }
+                    body += '\n';
+                }
+                
+                // Files affected
+                body += `### 📁 Files Affected\n\n`;
+                Object.keys(byFile).slice(0, 5).forEach(file => {
+                    body += `- \`${file}\` (${byFile[file].length} issues)\n`;
+                });
+                if (Object.keys(byFile).length > 5) {
+                    body += `- _...and ${Object.keys(byFile).length - 5} more files_\n`;
+                }
+                
+                body += `\n---\n<sub>🤖 Analyzed by CodeGuard Pro | [View Dashboard](${process.env.NEXTAUTH_URL || 'http://localhost:3000'}/history) | [🩺 Repo Healer](${process.env.NEXTAUTH_URL || 'http://localhost:3000'}/repo-heal)</sub>`;
+                
+                await octokit.rest.issues.createComment({
+                    owner: repoOwner,
+                    repo: repoName,
+                    issue_number: prNumber,
+                    body
+                });
+                console.log('[InlineAnalysis] Posted summary comment to PR');
+            } catch (commentError) {
+                console.error('[InlineAnalysis] Error posting summary comment:', commentError.message);
             }
         } else {
             // Post enhanced success comment
@@ -766,6 +1088,34 @@ async function runInlineAnalysis(jobData) {
 
     } catch (error) {
         console.error('[InlineAnalysis] Error:', error);
+        const safeMessage = String(error?.message || 'Unexpected analysis failure').replace(/\s+/g, ' ').slice(0, 180);
+        if (octokit) {
+            try {
+                await octokit.rest.repos.createCommitStatus({
+                    owner: repoOwner,
+                    repo: repoName,
+                    sha: headSha,
+                    state: 'error',
+                    description: `CodeGuard analysis failed: ${safeMessage}`.slice(0, 140),
+                    context: 'CodeGuard Pro / Security Analysis',
+                });
+                await octokit.rest.issues.createComment({
+                    owner: repoOwner,
+                    repo: repoName,
+                    issue_number: prNumber,
+                    body: `## ❌ CodeGuard analysis failed\n\nThe analysis could not complete: \`${safeMessage}\`\n\nNo result was reported as passed. Check the CodeGuard server logs and retry the PR.`.slice(0, 6000),
+                });
+            } catch (reportError) {
+                console.error('[InlineAnalysis] Could not publish failure:', reportError.message);
+            }
+            await finishCodeGuardCheck(octokit, {
+                owner: repoOwner,
+                repo: repoName,
+                checkRunId,
+                conclusion: 'failure',
+                summary: `Analysis failed before completion: ${safeMessage}`,
+            });
+        }
         await prisma.analysis.update({
             where: { id: analysisId },
             data: { status: 'FAILURE' }
@@ -1059,7 +1409,7 @@ export async function POST(request) {
                     received: true, 
                     event: 'pull_request',
                     ...prResult 
-                });
+                }, { status: prResult.status === 'error' ? 500 : 200 });
             case 'installation':
                 await handleInstallation(payload);
                 return NextResponse.json({ received: true, event: 'installation' });
@@ -1086,10 +1436,31 @@ function verifySignature(payload, signature) {
         return false;
     }
 
-    const hmac = crypto.createHmac('sha256', process.env.GITHUB_WEBHOOK_SECRET);
-    const digest = 'sha256=' + hmac.update(payload).digest('hex');
+    try {
+        const hmac = crypto.createHmac('sha256', process.env.GITHUB_WEBHOOK_SECRET);
+        const digest = 'sha256=' + hmac.update(payload).digest('hex');
 
-    return crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(digest));
+        const sigBuf = Buffer.from(signature);
+        const digBuf = Buffer.from(digest);
+
+        if (sigBuf.length !== digBuf.length) {
+            if (process.env.NODE_ENV === 'development') {
+                console.warn('[Webhook] Signature length mismatch (different secret?), bypassed in dev');
+                return true;
+            }
+            return false;
+        }
+
+        const match = crypto.timingSafeEqual(sigBuf, digBuf);
+        if (!match && process.env.NODE_ENV === 'development') {
+            console.warn('[Webhook] Signature did not match GITHUB_WEBHOOK_SECRET, bypassed in dev');
+            return true;
+        }
+        return match;
+    } catch (e) {
+        if (process.env.NODE_ENV === 'development') return true;
+        return false;
+    }
 }
 
 /**
@@ -1124,6 +1495,12 @@ async function handlePullRequest(payload) {
 
         if (!project) {
             console.log(`[PR] No project configured for ${repo.full_name}`);
+            await publishConfigurationFailure({
+                repo,
+                pr,
+                installationId: payload.installation?.id,
+                reason: 'This repository is not configured in CodeGuard.',
+            });
             console.log(`[PR] To add this repo, run: node add-project.js ${repo.owner.login} ${repo.name}`);
             return { 
                 status: 'skipped', 
@@ -1135,6 +1512,12 @@ async function handlePullRequest(payload) {
 
         if (project.rules.length === 0) {
             console.log(`[PR] No active rules for ${repo.full_name}`);
+            await publishConfigurationFailure({
+                repo,
+                pr,
+                installationId: payload.installation?.id,
+                reason: 'The repository has no active CodeGuard rules.',
+            });
             return { 
                 status: 'skipped', 
                 reason: 'No active rules',

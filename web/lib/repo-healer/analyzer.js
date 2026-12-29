@@ -37,23 +37,59 @@ export class RepoAnalyzer {
     constructor(repoPath) {
         this.repoPath = repoPath;
         this.astEngine = null;
+        this.engineMode = 'uninitialized';
+        this.diagnostics = {
+            status: 'pending',
+            engine: 'unknown',
+            astAvailable: false,
+            filesDiscovered: 0,
+            filesScanned: 0,
+            astFiles: 0,
+            fallbackFiles: 0,
+            syntaxErrors: 0,
+            queryFailures: 0,
+            issuesDetected: 0,
+            errors: [],
+            startedAt: null,
+            completedAt: null,
+            durationMs: 0,
+        };
     }
 
     /**
      * Analyze entire repository and return classified issues
      */
     async analyze() {
+        const startedAt = Date.now();
+        this.diagnostics = {
+            ...this.diagnostics,
+            status: 'running',
+            startedAt: new Date(startedAt).toISOString(),
+            completedAt: null,
+            durationMs: 0,
+            filesDiscovered: 0,
+            filesScanned: 0,
+            astFiles: 0,
+            fallbackFiles: 0,
+            syntaxErrors: 0,
+            queryFailures: 0,
+            issuesDetected: 0,
+            errors: [],
+        };
+
         // Lazy-load AST engine
         await this._initEngine();
 
         // Discover all source files
         const files = this._discoverFiles();
+        this.diagnostics.filesDiscovered = files.length;
         console.log(`[Analyzer] Found ${files.length} source files to analyze`);
 
         const allIssues = [];
 
         for (const filePath of files) {
             try {
+                this.diagnostics.filesScanned += 1;
                 const content = readFileSync(join(this.repoPath, filePath), 'utf-8');
                 const ext = extname(filePath);
                 const language = EXTENSION_MAP[ext];
@@ -62,6 +98,7 @@ export class RepoAnalyzer {
 
                 // STEP A: Syntax check — try to parse the file
                 const syntaxErrors = this._checkSyntax(content, language, filePath);
+                this.diagnostics.syntaxErrors += syntaxErrors.length;
                 for (const se of syntaxErrors) {
                     allIssues.push(se);
                 }
@@ -71,10 +108,25 @@ export class RepoAnalyzer {
                     categories: ['security', 'best-practice', 'style', 'naming', 'performance'],
                 });
 
+                for (const queryError of result.queryErrors || []) {
+                    this.diagnostics.queryFailures += 1;
+                    this._recordDiagnosticError(
+                        filePath,
+                        `ast-query:${queryError.ruleId || 'unknown'}`,
+                        queryError.message,
+                    );
+                }
+
                 // If AST engine returned nothing (WASM failed), use regex fallback
                 let violations = result.violations || [];
                 if (violations.length === 0 && (result.astSupported === false || result.error)) {
+                    this.diagnostics.fallbackFiles += 1;
+                    if (result.error) {
+                        this._recordDiagnosticError(filePath, 'ast', result.error);
+                    }
                     violations = this._regexAnalysis(content, filePath);
+                } else if (result.astSupported) {
+                    this.diagnostics.astFiles += 1;
                 }
 
                 if (violations.length > 0) {
@@ -82,6 +134,7 @@ export class RepoAnalyzer {
                         allIssues.push({
                             file: filePath,
                             line: violation.line || 0,
+                            source: violation.engine === 'ast' ? 'ast' : 'static-analysis',
                             bug_type: this._classifyViolation(violation),
                             description: violation.message || violation.description || 'Issue detected',
                             code_snippet: violation.snippet || this._extractSnippet(content, violation.line),
@@ -92,8 +145,18 @@ export class RepoAnalyzer {
                 }
             } catch (error) {
                 console.warn(`[Analyzer] Error analyzing ${filePath}: ${error.message}`);
+                this._recordDiagnosticError(filePath, 'analysis', error.message);
             }
         }
+
+        this.diagnostics.issuesDetected = allIssues.length;
+        this.diagnostics.status = this.diagnostics.errors.length > 0 || this.engineMode === 'regex'
+            ? 'degraded'
+            : 'completed';
+        this.diagnostics.engine = this.engineMode;
+        this.diagnostics.astAvailable = this.engineMode === 'ast';
+        this.diagnostics.completedAt = new Date().toISOString();
+        this.diagnostics.durationMs = Date.now() - startedAt;
 
         console.log(`[Analyzer] Total issues found: ${allIssues.length}`);
         return allIssues;
@@ -107,16 +170,19 @@ export class RepoAnalyzer {
 
         try {
             // Use dynamic import to load the AST engine
-            const { analyzeWithAST } = await import('../ast-analyzer');
+            const { analyzeWithAST } = await import('../ast-analyzer.js');
             // Create a wrapper that matches the expected API
             this.astEngine = {
                 analyze: async (code, filename, options) => {
                     return analyzeWithAST(code, filename, options);
                 },
             };
+            this.engineMode = 'ast';
             console.log('[Analyzer] AST engine initialized');
         } catch (error) {
             console.warn('[Analyzer] Failed to load AST engine, using fallback:', error.message);
+            this.engineMode = 'regex';
+            this._recordDiagnosticError('', 'ast-init', error.message);
             // Fallback: regex-based analysis
             this.astEngine = {
                 analyze: async (code, filename) => {
@@ -124,6 +190,29 @@ export class RepoAnalyzer {
                 },
             };
         }
+    }
+
+    /**
+     * Return a serializable diagnostic snapshot for the Repo Heal UI/API.
+     */
+    getDiagnostics() {
+        return {
+            ...this.diagnostics,
+            errors: this.diagnostics.errors.map(({ key, ...error }) => ({ ...error })),
+        };
+    }
+
+    _recordDiagnosticError(file, stage, message) {
+        const normalized = String(message || 'Unknown analysis error').replace(/\s+/g, ' ').trim();
+        const key = `${file}|${stage}|${normalized}`;
+        if (this.diagnostics.errors.some((error) => error.key === key)) return;
+
+        this.diagnostics.errors.push({
+            key,
+            file: file || null,
+            stage,
+            message: normalized,
+        });
     }
 
     /**
@@ -148,7 +237,9 @@ export class RepoAnalyzer {
                         } else if (stat.isFile()) {
                             const ext = extname(entry);
                             if (EXTENSION_MAP[ext]) {
-                                const relPath = relative(this.repoPath, fullPath);
+                                // GitHub API paths always use forward slashes,
+                                // even when Repo Heal runs on Windows.
+                                const relPath = relative(this.repoPath, fullPath).replace(/\\/g, '/');
                                 // Skip test files — we analyze production code
                                 if (!this._isTestFile(relPath)) {
                                     files.push(relPath);
@@ -327,19 +418,39 @@ export class RepoAnalyzer {
         const errors = [];
 
         if (language === 'javascript' || language === 'typescript') {
+            // TypeScript and JSX files cannot be parsed by Node vm.Script
+            if (filePath.endsWith('.ts') || filePath.endsWith('.tsx') || filePath.endsWith('.jsx')) {
+                return errors;
+            }
+
+            // ES modules (import/export) cannot be parsed by CommonJS vm.Script
+            const isESM = /^\s*(import|export)\b/m.test(content) || content.includes('import ') || content.includes('export ');
+            if (isESM) {
+                return errors;
+            }
+
             try {
                 // Strip hashbang if present
                 const code = content.replace(/^#!.*\n/, '\n');
-                // Try to compile — throws SyntaxError if invalid
                 new vm.Script(code, { filename: filePath });
             } catch (err) {
                 if (err instanceof SyntaxError) {
-                    // Extract line number from error stack
+                    const msg = err.message || '';
+                    // Exclude false positives from ESM syntax in vm.Script
+                    if (
+                        msg.includes('Cannot use import statement') ||
+                        msg.includes("Unexpected token 'export'") ||
+                        msg.includes('Unexpected token export') ||
+                        msg.includes('Unexpected token <')
+                    ) {
+                        return errors;
+                    }
                     const lineMatch = err.stack?.match(/:([0-9]+)/);
                     const line = lineMatch ? parseInt(lineMatch[1], 10) : 0;
                     errors.push({
                         file: filePath,
                         line,
+                        source: 'syntax-check',
                         bug_type: 'SYNTAX',
                         description: `SyntaxError: ${err.message}`,
                         code_snippet: this._extractSnippet(content, line),
@@ -352,25 +463,29 @@ export class RepoAnalyzer {
 
         if (language === 'python') {
             try {
-                const escaped = content.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
-                const cmd = `python -c "import ast; ast.parse('''${escaped}''')" 2>&1`;
-                execSync(cmd, { timeout: 5000, encoding: 'utf-8' });
-            } catch (err) {
-                const output = (err.stdout || err.stderr || err.message || '').toString();
-                const lineMatch = output.match(/line\s+(\d+)/i);
-                const line = lineMatch ? parseInt(lineMatch[1], 10) : 0;
-                // Extract the actual error message
-                const msgMatch = output.match(/SyntaxError:\s*(.+)/i);
-                const msg = msgMatch ? msgMatch[1].trim() : 'Invalid syntax';
-                errors.push({
-                    file: filePath,
-                    line,
-                    bug_type: 'SYNTAX',
-                    description: `SyntaxError: ${msg}`,
-                    code_snippet: this._extractSnippet(content, line),
-                    severity: 'CRITICAL',
-                    rule: 'syntax-check',
+                execSync('python -c "import sys, ast; ast.parse(sys.stdin.read())"', {
+                    input: content,
+                    timeout: 5000,
+                    encoding: 'utf-8',
+                    stdio: ['pipe', 'pipe', 'pipe'],
                 });
+            } catch (err) {
+                const output = (err.stderr || err.stdout || err.message || '').toString();
+                if (output.includes('SyntaxError')) {
+                    const lineMatch = output.match(/line\s+(\d+)/i);
+                    const line = lineMatch ? parseInt(lineMatch[1], 10) : 0;
+                    const msgMatch = output.match(/SyntaxError:\s*(.+)/i);
+                    const msg = msgMatch ? msgMatch[1].trim() : 'Invalid syntax';
+                    errors.push({
+                        file: filePath,
+                        line,
+                        bug_type: 'SYNTAX',
+                        description: `SyntaxError: ${msg}`,
+                        code_snippet: this._extractSnippet(content, line),
+                        severity: 'CRITICAL',
+                        rule: 'syntax-check',
+                    });
+                }
             }
         }
 

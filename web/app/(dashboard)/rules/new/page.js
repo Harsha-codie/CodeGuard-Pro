@@ -81,11 +81,16 @@ const fetchUserData = async () => {
     setIsEditMode(false);
 
     try {
+      const controller = new AbortController();
+       const timeoutId = setTimeout(() => controller.abort(), 20000);
+
       const response = await fetch('/api/rules/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ description, language }),
+        signal: controller.signal,
       });
+      clearTimeout(timeoutId);
 
       const data = await response.json();
       if (!response.ok) {
@@ -113,7 +118,9 @@ const fetchUserData = async () => {
       }
       setPreviewMatches(matches);
     } catch (err) {
-      setError(err.message || 'Failed to generate rule.');
+      setError(err.name === 'AbortError'
+        ? 'AI generation timed out. The provider may be busy; please retry or use a shorter description.'
+        : err.message || 'Failed to generate rule.');
     } finally {
       setIsLoading(false);
     }

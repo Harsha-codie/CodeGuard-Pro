@@ -1,7 +1,9 @@
 'use client';
 
+import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { useSession, signOut } from 'next-auth/react';
 import {
   LayoutDashboard,
   FolderGit2,
@@ -58,7 +60,9 @@ const sidebarStyles = `
   .sidebar-container {
     width: 236px;
     height: 100vh;
-    background: #0d0d0d;
+    background: rgba(10, 10, 14, 0.72);
+    backdrop-filter: blur(20px) saturate(190%);
+    -webkit-backdrop-filter: blur(20px) saturate(190%);
     border-right: 1px solid rgba(255, 255, 255, 0.08);
     display: flex;
     flex-direction: column;
@@ -67,7 +71,7 @@ const sidebarStyles = `
     top: 0;
     z-index: 50;
     overflow-y: auto;
-    box-shadow: 4px 0 24px rgba(0, 0, 0, 0.4);
+    box-shadow: 4px 0 32px rgba(0, 0, 0, 0.6);
   }
   .sidebar-nav-link {
     display: flex;
@@ -127,6 +131,26 @@ const sidebarStyles = `
 
 export default function Sidebar() {
   const pathname = usePathname();
+  const { data: session } = useSession();
+  const [mounted, setMounted] = useState(false);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  const handleSignOut = async (e) => {
+    e?.preventDefault?.();
+    e?.stopPropagation?.();
+    try {
+      sessionStorage.clear();
+    } catch {
+      // Ignore
+    }
+    await signOut({ callbackUrl: '/login' });
+  };
+
+  const userName = (mounted && (session?.user?.name || session?.user?.email?.split('@')[0])) || 'Admin Workspace';
+  const userInitial = (userName?.[0] || 'A').toUpperCase();
 
   return (
     <aside aria-label="Main navigation" className="sidebar-container">
@@ -238,32 +262,42 @@ export default function Sidebar() {
           border: '1px solid rgba(255, 255, 255, 0.06)',
           boxShadow: 'inset 0 1px 0 0 rgba(255, 255, 255, 0.04)',
         }}>
-          <div style={{
-            width: '24px',
-            height: '24px',
-            borderRadius: '5px',
-            background: 'linear-gradient(135deg, #27272a 0%, #18181b 100%)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            fontSize: '0.6875rem',
-            fontWeight: '700',
-            color: '#f4f4f5',
-            flexShrink: 0,
-            border: '1px solid rgba(255, 255, 255, 0.1)',
-          }} aria-hidden="true">
-            A
+          <div
+            suppressHydrationWarning
+            style={{
+              width: '24px',
+              height: '24px',
+              borderRadius: '5px',
+              background: 'linear-gradient(135deg, #27272a 0%, #18181b 100%)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontSize: '0.6875rem',
+              fontWeight: '700',
+              color: '#f4f4f5',
+              flexShrink: 0,
+              border: '1px solid rgba(255, 255, 255, 0.1)',
+            }}
+            aria-hidden="true"
+          >
+            {userInitial}
           </div>
           <div style={{ flex: 1, minWidth: 0 }}>
-            <p style={{ fontSize: '0.75rem', fontWeight: '600', color: '#f4f4f5', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              Admin Workspace
+            <p
+              suppressHydrationWarning
+              style={{ fontSize: '0.75rem', fontWeight: '600', color: '#f4f4f5', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+              title={userName}
+            >
+              {userName}
             </p>
           </div>
           <button
+            type="button"
+            onClick={handleSignOut}
             className="icon-btn hover-glow"
-            title="Sign out"
+            title="Sign out of workspace"
             aria-label="Sign out"
-            style={{ width: 22, height: 22 }}
+            style={{ width: 22, height: 22, cursor: 'pointer' }}
           >
             <LogOut size={12} aria-hidden="true" />
           </button>

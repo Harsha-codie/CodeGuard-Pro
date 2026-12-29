@@ -6,11 +6,27 @@
  * Never sends the entire repository to the LLM.
  */
 
+import { generateGeminiText } from '../../gemini-client.js';
+
 export class FixAgent {
     constructor() {
-        this.apiKey = process.env.GEMINI_API_KEY;
-        this.model = 'gemini-2.0-flash';
-        this.endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${this.model}:generateContent`;
+        this.apiKey = process.env.GEMINI_API_KEY?.trim();
+        this.diagnostics = {
+            provider: this.apiKey ? 'gemini' : 'rule-based',
+            aiConfigured: Boolean(this.apiKey),
+            geminiAttempts: 0,
+            fallbackAttempts: 0,
+            generatedFixes: 0,
+            unfixableFixes: 0,
+            errors: [],
+        };
+    }
+
+    getDiagnostics() {
+        return {
+            ...this.diagnostics,
+            errors: [...this.diagnostics.errors],
+        };
     }
 
     /**
@@ -20,7 +36,7 @@ export class FixAgent {
      * @param {string} fullFileContent - The full content of the affected file
      * @returns {Object} - { success, fixedCode, commitMessage, explanation }
      */
-    async generateFix(issue, fullFileContent) {
+    async generateFix(issue, fullFileContent, { timeoutMs = 8000 } = {}) {
         console.log(`[FixAgent] Generating fix for ${issue.file}:${issue.line} (${issue.bug_type})`);
 
         // Extract relevant context (not the whole file — just around the issue)
@@ -31,34 +47,64 @@ export class FixAgent {
         try {
             if (!this.apiKey) {
                 // No AI key — use rule-based fixes
-                return this._ruleBasedFix(issue, fullFileContent);
+                this.diagnostics.fallbackAttempts += 1;
+                return {
+                    ...this._ruleBasedFix(issue, fullFileContent),
+                    provider: 'rule-based',
+                    providerCode: 'MISSING_API_KEY',
+                };
             }
 
-            const response = await fetch(`${this.endpoint}?key=${this.apiKey}`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    contents: [{ parts: [{ text: prompt }] }],
+            let generated;
+            try {
+                this.diagnostics.geminiAttempts += 1;
+                generated = await generateGeminiText({
+                    apiKey: this.apiKey,
+                    prompt,
                     generationConfig: {
                         temperature: 0.1,
                         maxOutputTokens: 4096,
                     },
-                }),
-            });
-
-            if (!response.ok) {
-                console.warn(`[FixAgent] API error: ${response.status}`);
-                return this._ruleBasedFix(issue, fullFileContent);
+                    timeoutMs,
+                });
+            } catch (error) {
+                console.warn(`[FixAgent] Gemini generation failed: ${error.message}`);
+                this._recordError(error);
+                this.diagnostics.fallbackAttempts += 1;
+                return {
+                    ...this._ruleBasedFix(issue, fullFileContent),
+                    provider: 'rule-based',
+                    providerCode: error.code || 'GEMINI_ERROR',
+                    providerMessage: 'Gemini was unavailable; deterministic fallback was attempted.',
+                };
             }
 
-            const data = await response.json();
-            const text = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
-
-            return this._parseAIResponse(text, issue, fullFileContent);
+            const parsed = this._parseAIResponse(generated.text, issue, fullFileContent);
+            if (parsed.provider === 'rule-based') {
+                this.diagnostics.fallbackAttempts += 1;
+            } else if (parsed.success) {
+                this.diagnostics.generatedFixes += 1;
+            }
+            return { ...parsed, provider: parsed.provider || 'gemini', model: generated.model };
 
         } catch (error) {
             console.error(`[FixAgent] Error: ${error.message}`);
-            return this._ruleBasedFix(issue, fullFileContent);
+            this._recordError(error);
+            this.diagnostics.fallbackAttempts += 1;
+            return {
+                ...this._ruleBasedFix(issue, fullFileContent),
+                provider: 'rule-based',
+                providerCode: error.code || 'FIX_AGENT_ERROR',
+                providerMessage: 'Fix generation failed; deterministic fallback was attempted.',
+            };
+        }
+    }
+
+    _recordError(error) {
+        const code = error?.code || 'UNKNOWN';
+        const message = String(error?.message || 'Unknown fix-generation error').replace(/\s+/g, ' ').trim().slice(0, 240);
+        if (!this.diagnostics.errors.some((entry) => entry.code === code && entry.message === message)) {
+            this.diagnostics.errors.push({ code, message });
         }
     }
 
@@ -120,9 +166,14 @@ RESPONSE FORMAT:
                         fixedCode: blockMatch[1].trim(),
                         commitMessage: `[AI-AGENT] Fix ${issue.bug_type.toLowerCase()} in ${issue.file}`,
                         explanation: `Fixed ${issue.bug_type} issue at line ${issue.line}`,
+                        provider: 'gemini',
                     };
                 }
-                return this._ruleBasedFix(issue, originalContent);
+                return {
+                    ...this._ruleBasedFix(issue, originalContent),
+                    provider: 'rule-based',
+                    providerCode: 'INVALID_AI_RESPONSE',
+                };
             }
 
             const fixedCode = codeMatch[1].trim();
@@ -140,11 +191,16 @@ RESPONSE FORMAT:
                 fixedCode,
                 commitMessage: commitMessage.startsWith('[AI-AGENT]') ? commitMessage : `[AI-AGENT] ${commitMessage}`,
                 explanation,
+                provider: 'gemini',
             };
 
         } catch (error) {
             console.error('[FixAgent] Failed to parse AI response:', error.message);
-            return this._ruleBasedFix(issue, originalContent);
+            return {
+                ...this._ruleBasedFix(issue, originalContent),
+                provider: 'rule-based',
+                providerCode: 'INVALID_AI_RESPONSE',
+            };
         }
     }
 
@@ -187,11 +243,10 @@ RESPONSE FORMAT:
             }
 
             case 'LOGIC': {
-                // Fix eval usage
+                // eval replacement is context-dependent; never replace it
+                // with Function(), which would preserve the code-execution risk.
                 if (line.match(/\beval\s*\(/)) {
-                    lines[lineIdx] = line.replace(/\beval\s*\(/, 'Function(');
-                    fixed = true;
-                    description = 'Replaced eval() with Function()';
+                    description = 'Manual review required: eval() needs a context-specific safe replacement';
                 }
                 // Fix == to ===
                 if (line.match(/[^=!]==[^=]/)) {
@@ -199,9 +254,10 @@ RESPONSE FORMAT:
                     fixed = true;
                     description = 'Fixed loose equality to strict equality';
                 }
-                // Fix hardcoded secrets
-                if (line.match(/(password|secret|api_key)\s*=\s*['"][^'"]+['"]/i)) {
-                    lines[lineIdx] = line.replace(/=\s*['"][^'"]+['"]/, '= process.env.SECRET_VALUE');
+                // Fix hardcoded secrets in assignments and object properties.
+                const secretPattern = /((?:password|passwd|pwd|secret|api[_-]?key|apikey|token|auth|credential)\s*[:=]\s*)(['"])[^'"]*\2/i;
+                if (line.match(secretPattern)) {
+                    lines[lineIdx] = line.replace(secretPattern, '$1process.env.SECRET_VALUE');
                     fixed = true;
                     description = 'Replaced hardcoded secret with environment variable';
                 }
@@ -220,12 +276,9 @@ RESPONSE FORMAT:
             }
 
             case 'IMPORT': {
-                // Comment out broken imports
-                if (line.match(/^(import|from|require)/)) {
-                    lines[lineIdx] = `// ${line} // TODO: Fix import`;
-                    fixed = true;
-                    description = 'Commented out broken import';
-                }
+                // Commenting out an import can break the whole module. Leave
+                // context-specific import repairs to Gemini/manual review.
+                description = 'Manual review required: import repair depends on the missing module and intended API';
                 break;
             }
 

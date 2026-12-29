@@ -1,13 +1,73 @@
 'use client';
 
-import { useState, useEffect, Suspense } from 'react';
+import { useState, useEffect, Suspense, useMemo, useCallback } from 'react';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import {
   ShieldCheck, Plus, Library, Pencil, Trash2,
-  X, Check, ChevronDown, Filter, AlertCircle,
-  FolderGit2
+  X, Check, ChevronDown, ChevronRight, Filter, AlertCircle,
+  FolderGit2, Code2, Copy, Terminal, Info, Search
 } from 'lucide-react';
+
+const CATEGORY_COLORS = {
+  SECURITY:      { label: 'Security',       color: '#f43f5e', bg: 'rgba(244, 63, 94, 0.12)', border: 'rgba(244, 63, 94, 0.3)' },
+  NAMING:        { label: 'Naming',         color: '#38bdf8', bg: 'rgba(56, 189, 248, 0.12)', border: 'rgba(56, 189, 248, 0.3)' },
+  STYLE:         { label: 'Style',          color: '#fbbf24', bg: 'rgba(245, 158, 11, 0.12)', border: 'rgba(245, 158, 11, 0.3)' },
+  BEST_PRACTICE: { label: 'Best Practice',  color: '#34d399', bg: 'rgba(16, 185, 129, 0.12)', border: 'rgba(16, 185, 129, 0.3)' },
+  PERFORMANCE:   { label: 'Performance',    color: '#a78bfa', bg: 'rgba(167, 139, 250, 0.12)', border: 'rgba(167, 139, 250, 0.3)' },
+};
+
+function resolveRuleMetadata(rule) {
+  const desc = (rule.description || '').trim();
+  const lower = desc.toLowerCase();
+
+  let name = rule.displayName || rule.name;
+  let category = 'SECURITY';
+
+  if (lower.includes('cryptographic') || lower.includes('md5') || lower.includes('sha1')) {
+    name = 'No Deprecated Cryptography (MD5/SHA1)';
+    category = 'SECURITY';
+  } else if (lower.includes('shell') || lower.includes('exec') || lower.includes('command')) {
+    name = 'No Arbitrary Shell Command Execution';
+    category = 'SECURITY';
+  } else if (lower.includes('file name') || lower.includes('kebab') || lower.includes('snake_case for files')) {
+    name = 'Consistent File Naming Convention';
+    category = 'NAMING';
+  } else if (lower.includes('catch specific') || lower.includes('exception')) {
+    name = 'Catch Specific Exception Types';
+    category = 'BEST_PRACTICE';
+  } else if (lower.includes('random number') || lower.includes('prng')) {
+    name = 'Cryptographically Secure Random PRNG';
+    category = 'SECURITY';
+  } else if (lower.includes('nested ternary') || lower.includes('ternary')) {
+    name = 'No Nested Ternary Expressions';
+    category = 'STYLE';
+  } else if (lower.includes('abbreviations') || lower.includes('cryptic')) {
+    name = 'Descriptive Identifier Naming';
+    category = 'NAMING';
+  } else if (lower.includes('screaming_snake') || lower.includes('constants')) {
+    name = 'SCREAMING_SNAKE_CASE for Constants';
+    category = 'NAMING';
+  } else if (lower.includes('pascalcase') || lower.includes('class name')) {
+    name = 'PascalCase Class & Type Naming';
+    category = 'NAMING';
+  } else if (lower.includes('secret') || lower.includes('password') || lower.includes('api key')) {
+    name = 'No Hardcoded Secrets or API Keys';
+    category = 'SECURITY';
+  } else if (lower.includes('eval') || lower.includes('dynamic code')) {
+    name = 'No Dynamic Code Execution (eval)';
+    category = 'SECURITY';
+  } else if (lower.includes('sql') || lower.includes('injection')) {
+    name = 'Parameterized SQL Queries';
+    category = 'SECURITY';
+  } else if (!name) {
+    const firstSentence = desc.split('.')[0];
+    name = firstSentence.length > 48 ? firstSentence.substring(0, 46) + '…' : firstSentence;
+    category = lower.includes('name') || lower.includes('case') ? 'NAMING' : 'BEST_PRACTICE';
+  }
+
+  return { name, category, description: desc };
+}
 
 function SevBadge({ severity }) {
   const map = {
@@ -52,6 +112,7 @@ function EditRuleModal({ rule, onClose, onSave }) {
   const [formData, setFormData] = useState({
     id: rule.id,
     description: rule.description,
+    displayName: rule.displayName || rule.name || '',
     language: rule.language || 'javascript',
     severity: rule.severity || 'WARNING',
     treeSitterQuery: rule.treeSitterQuery || '',
@@ -85,7 +146,15 @@ function EditRuleModal({ rule, onClose, onSave }) {
         <form onSubmit={handleSubmit}>
           <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div className="form-group">
-              <label htmlFor="edit-desc">Rule Description</label>
+              <label htmlFor="edit-name">Rule Title / Name</label>
+              <input id="edit-name" className="input hover-glow"
+                value={formData.displayName}
+                placeholder="e.g. No Deprecated Cryptography"
+                onChange={(e) => setFormData(p => ({ ...p, displayName: e.target.value }))}
+              />
+            </div>
+            <div className="form-group">
+              <label htmlFor="edit-desc">Full Rule Description</label>
               <textarea id="edit-desc" className="textarea hover-glow" rows={3}
                 value={formData.description}
                 onChange={(e) => setFormData(p => ({ ...p, description: e.target.value }))}
@@ -242,6 +311,8 @@ function RulesContent() {
   const [showTemplateModal, setShowTemplateModal] = useState(false);
   const [pendingTemplates, setPendingTemplates]   = useState([]);
   const [savingTemplates, setSavingTemplates]     = useState(false);
+  const [expandedRuleId, setExpandedRuleId]       = useState(null);
+  const [searchQuery, setSearchQuery]             = useState('');
 
   useEffect(() => {
     const fromTemplates = searchParams.get('fromTemplates');
@@ -257,9 +328,6 @@ function RulesContent() {
     }
   }, [searchParams]);
 
-  useEffect(() => { fetchProjects(); }, []);
-  useEffect(() => { if (selectedProject) fetchRules(); }, [selectedProject]);
-
   async function fetchTemplatesById(ids) {
     try {
       const res  = await fetch('/api/rules/templates?format=abstract');
@@ -271,7 +339,7 @@ function RulesContent() {
     } catch {}
   }
 
-  async function fetchProjects() {
+  const fetchProjects = useCallback(async () => {
     try {
       const res  = await fetch('/api/projects');
       const data = await res.json();
@@ -284,23 +352,27 @@ function RulesContent() {
         setLoading(false);
       }
     } catch { setLoading(false); }
-  }
+  }, [searchParams]);
 
-  async function fetchRules() {
+  const fetchRules = useCallback(async () => {
+    if (!selectedProject) return;
     setLoading(true);
     try {
       const res  = await fetch(`/api/rules?projectId=${selectedProject}`);
       const data = await res.json();
       if (data.success) setRules(data.rules || []);
     } catch {} finally { setLoading(false); }
-  }
+  }, [selectedProject]);
+
+  useEffect(() => { fetchProjects(); }, [fetchProjects]);
+  useEffect(() => { fetchRules(); }, [fetchRules]);
 
   async function handleSaveTemplates() {
     if (!selectedProject || pendingTemplates.length === 0) return;
     setSavingTemplates(true);
     try {
       const rulesToCreate = pendingTemplates.map(t => ({
-        description: t.description, displayName: t.displayName,
+        description: t.description, displayName: t.displayName || t.name,
         name: t.name, language: 'javascript', severity: t.severity,
         treeSitterQuery: '', aiExplanation: `From template: ${t.name} (${t.patternType})`,
       }));
@@ -340,6 +412,19 @@ function RulesContent() {
     await handleUpdateRule({ id: rule.id, isActive: !rule.isActive });
   }
 
+  // Filter rules by search query
+  const filteredRules = useMemo(() => {
+    if (!searchQuery.trim()) return rules;
+    const q = searchQuery.toLowerCase().trim();
+    return rules.filter(r => {
+      const meta = resolveRuleMetadata(r);
+      return meta.name.toLowerCase().includes(q) ||
+             meta.description.toLowerCase().includes(q) ||
+             meta.category.toLowerCase().includes(q) ||
+             (r.language && r.language.toLowerCase().includes(q));
+    });
+  }, [rules, searchQuery]);
+
   if (!loading && projects.length === 0) {
     return (
       <div style={{ maxWidth: 1240 }} className="transition-page">
@@ -373,20 +458,20 @@ function RulesContent() {
             <Library size={13} aria-hidden="true" />
             <span>Rule Library</span>
           </Link>
-          <Link href="/rules/new" className="btn btn-primary btn-sm hover-lift">
+          <Link href="/rules/new" className="btn btn-primary btn-sm hover-lift" style={{ background: 'linear-gradient(135deg, #38bdf8 0%, #0284c7 100%)', border: 'none' }}>
             <Plus size={13} aria-hidden="true" />
             <span>Create Rule</span>
           </Link>
         </div>
       </div>
 
-      {/* Target Repo Switcher */}
-      {projects.length > 1 && (
-        <div style={{ marginBottom: 20, display: 'flex', alignItems: 'center', gap: 10 }}>
-          <label htmlFor="repo-select" style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: 0 }}>
-            Repository:
+      {/* Target Repo Switcher & Search Bar */}
+      <div style={{ marginBottom: 18, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 14, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <label htmlFor="repo-select" style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: 0, fontWeight: 700 }}>
+            REPOSITORY:
           </label>
-          <select id="repo-select" className="select hover-glow" style={{ maxWidth: 280, height: 32, fontSize: '0.75rem' }}
+          <select id="repo-select" className="select hover-glow" style={{ minWidth: 260, height: 34, fontSize: '0.75rem', borderColor: 'rgba(56, 189, 248, 0.3)' }}
             value={selectedProject || ''}
             onChange={(e) => setSelectedProject(e.target.value)}>
             {projects.map(p => (
@@ -394,7 +479,18 @@ function RulesContent() {
             ))}
           </select>
         </div>
-      )}
+
+        <div style={{ minWidth: 260, position: 'relative' }}>
+          <input
+            className="input hover-glow"
+            type="text"
+            placeholder="Search rules by name, category, or keyword…"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            style={{ height: 34, fontSize: '0.75rem', borderColor: 'rgba(56, 189, 248, 0.2)' }}
+          />
+        </div>
+      </div>
 
       {loading && <RulesSkeleton />}
 
@@ -413,57 +509,133 @@ function RulesContent() {
       )}
 
       {!loading && rules.length > 0 && (
-        <div className="card stagger-item" style={{ '--i': 1, padding: 0, overflow: 'hidden', borderTop: '1px solid rgba(255, 255, 255, 0.16)' }}>
+        <div className="card stagger-item" style={{ '--i': 1, padding: 0, overflow: 'hidden', borderTop: '1px solid rgba(56, 189, 248, 0.35)', boxShadow: '0 12px 36px rgba(0,0,0,0.6)' }}>
           <div style={{ padding: '12px 18px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'var(--bg-surface)' }}>
-            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 500 }}>
-              {rules.length} rule{rules.length !== 1 ? 's' : ''} configured · {rules.filter(r => r.isActive).length} active
+            <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', fontWeight: 600 }}>
+              {filteredRules.length} rule{filteredRules.length !== 1 ? 's' : ''} configured · <span style={{ color: '#34d399' }}>{filteredRules.filter(r => r.isActive).length} active</span>
             </span>
+            {searchQuery && (
+              <span className="badge badge-info" style={{ fontSize: '0.6875rem' }}>Filtered by: &quot;{searchQuery}&quot;</span>
+            )}
           </div>
           <div className="table-wrapper">
             <table className="table" aria-label="Compliance rules table">
               <thead>
                 <tr>
-                  <th scope="col">Rule Description</th>
+                  <th scope="col" style={{ width: '45%' }}>Rule Name & Category</th>
                   <th scope="col">Target Language</th>
                   <th scope="col">Severity</th>
-                  <th scope="col">Status</th>
+                  <th scope="col">Enforcement Status</th>
                   <th scope="col" style={{ textAlign: 'right' }}>Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {rules.map((rule, idx) => (
-                  <tr key={rule.id} className="stagger-item" style={{ '--i': idx }}>
-                    <td style={{ maxWidth: 440 }}>
-                      <p style={{ fontSize: '0.8125rem', fontWeight: 500, color: 'var(--text-bright)', lineHeight: 1.4 }}>
-                        {rule.description}
-                      </p>
-                      {rule.displayName && rule.displayName !== rule.description && (
-                        <p style={{ fontSize: '0.6875rem', color: 'var(--text-muted)', marginTop: 3 }}>
-                          {rule.displayName}
-                        </p>
-                      )}
-                    </td>
-                    <td>
-                      <span className="chip chip-code">{rule.language || 'javascript'}</span>
-                    </td>
-                    <td>
-                      <SevBadge severity={rule.severity} />
-                    </td>
-                    <td>
-                      <ActiveToggle isActive={rule.isActive} onChange={() => handleToggleActive(rule)} />
-                    </td>
-                    <td style={{ textAlign: 'right' }}>
-                      <div style={{ display: 'inline-flex', gap: 6 }}>
-                        <button className="icon-btn hover-glow" onClick={() => setEditingRule(rule)} title="Edit rule" aria-label="Edit rule">
-                          <Pencil size={12} aria-hidden="true" />
-                        </button>
-                        <button className="icon-btn icon-btn-danger hover-glow" onClick={() => handleDeleteRule(rule.id)} title="Delete rule" aria-label="Delete rule">
-                          <Trash2 size={12} aria-hidden="true" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                {filteredRules.map((rule, idx) => {
+                  const meta = resolveRuleMetadata(rule);
+                  const catStyle = CATEGORY_COLORS[meta.category] || CATEGORY_COLORS.SECURITY;
+                  const isExpanded = expandedRuleId === rule.id;
+
+                  return (
+                    <tr
+                      key={rule.id}
+                      className="stagger-item"
+                      style={{
+                        '--i': idx,
+                        background: isExpanded ? 'rgba(56, 189, 248, 0.04)' : undefined,
+                        borderLeft: isExpanded ? '3px solid #38bdf8' : '3px solid transparent',
+                        transition: 'all 120ms ease',
+                      }}
+                    >
+                      <td style={{ maxWidth: 440 }}>
+                        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+                          <button
+                            onClick={() => setExpandedRuleId(isExpanded ? null : rule.id)}
+                            className="icon-btn hover-glow"
+                            style={{ width: 22, height: 22, marginTop: 1, color: isExpanded ? '#38bdf8' : 'var(--text-muted)' }}
+                            title={isExpanded ? 'Hide rule description' : 'View full rule description'}
+                          >
+                            {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                          </button>
+                          <div>
+                            {/* Prominent Rule Title */}
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                              <span style={{ fontSize: '0.875rem', fontWeight: 700, color: 'var(--text-bright)', letterSpacing: '-0.01em' }}>
+                                {meta.name}
+                              </span>
+                              <span
+                                className="chip"
+                                style={{
+                                  fontSize: '0.625rem',
+                                  padding: '1px 6px',
+                                  background: catStyle.bg,
+                                  borderColor: catStyle.border,
+                                  color: catStyle.color,
+                                  fontWeight: 700,
+                                }}
+                              >
+                                {catStyle.label}
+                              </span>
+                            </div>
+
+                            {/* Collapsible / Expandable Description Card */}
+                            {isExpanded ? (
+                              <div className="transition-page" style={{ marginTop: 8, padding: '10px 12px', background: 'var(--bg-elevated)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border)' }}>
+                                <p style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                                  <strong>Description:</strong> {meta.description}
+                                </p>
+                                {rule.treeSitterQuery && (
+                                  <div style={{ marginTop: 8, padding: '6px 10px', background: '#090909', borderRadius: 4, border: '1px solid var(--border-subtle)' }}>
+                                    <span style={{ fontSize: '0.625rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 700 }}>AST Query:</span>
+                                    <code style={{ display: 'block', fontSize: '0.6875rem', color: '#38bdf8', marginTop: 2, whiteSpace: 'pre-wrap' }}>
+                                      {rule.treeSitterQuery}
+                                    </code>
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <p
+                                onClick={() => setExpandedRuleId(rule.id)}
+                                style={{
+                                  fontSize: '0.6875rem',
+                                  color: 'var(--text-muted)',
+                                  marginTop: 3,
+                                  cursor: 'pointer',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                  maxWidth: 380,
+                                }}
+                                className="hover-glow"
+                                title="Click to view full description"
+                              >
+                                {meta.description}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      </td>
+                      <td>
+                        <span className="chip chip-code">{rule.language || 'javascript'}</span>
+                      </td>
+                      <td>
+                        <SevBadge severity={rule.severity} />
+                      </td>
+                      <td>
+                        <ActiveToggle isActive={rule.isActive} onChange={() => handleToggleActive(rule)} />
+                      </td>
+                      <td style={{ textAlign: 'right' }}>
+                        <div style={{ display: 'inline-flex', gap: 6 }}>
+                          <button className="icon-btn hover-glow" onClick={() => setEditingRule(rule)} title="Edit rule" aria-label="Edit rule">
+                            <Pencil size={13} aria-hidden="true" />
+                          </button>
+                          <button className="icon-btn icon-btn-danger hover-glow" onClick={() => handleDeleteRule(rule.id)} title="Delete rule" aria-label="Delete rule">
+                            <Trash2 size={13} aria-hidden="true" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

@@ -12,7 +12,7 @@ import { execSync, exec } from 'child_process';
 import { mkdtempSync, rmSync, existsSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { getInstallationOctokit, getAppOctokit } from '../github-app';
+import { getInstallationOctokit, getAppOctokit } from '../github-app.js';
 import { createAppAuth } from '@octokit/auth-app';
 
 export class RepoCloner {

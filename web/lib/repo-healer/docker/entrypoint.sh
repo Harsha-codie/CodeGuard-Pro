@@ -49,31 +49,37 @@ esac
 # ---- Run tests ----
 echo "=== RUNNING TESTS ==="
 
+TEST_EXIT_CODE=0
+
 case $PROJECT_TYPE in
     node)
         # Check for test script
         if node -e "const p=require('./package.json'); process.exit(p.scripts && p.scripts.test && p.scripts.test !== 'echo \"Error: no test specified\" && exit 1' ? 0 : 1)" 2>/dev/null; then
-            npm test 2>&1 || true
+            npm test 2>&1 || TEST_EXIT_CODE=$?
         elif [ -d "node_modules/.bin" ] && [ -f "node_modules/.bin/jest" ]; then
-            npx jest --forceExit --no-coverage 2>&1 || true
+            npx jest --forceExit --no-coverage 2>&1 || TEST_EXIT_CODE=$?
         elif [ -d "node_modules/.bin" ] && [ -f "node_modules/.bin/mocha" ]; then
-            npx mocha --recursive 2>&1 || true
+            npx mocha --recursive 2>&1 || TEST_EXIT_CODE=$?
         else
-            npm test 2>&1 || true
+            echo "No supported Node.js test runner found"
         fi
         ;;
     python)
-        python3 -m pytest -v --tb=short 2>&1 || python3 -m unittest discover -v 2>&1 || true
+        if python3 -c "import pytest" >/dev/null 2>&1; then
+            python3 -m pytest -v --tb=short 2>&1 || TEST_EXIT_CODE=$?
+        else
+            python3 -m unittest discover -v 2>&1 || TEST_EXIT_CODE=$?
+        fi
         ;;
     java)
         if [ -f "pom.xml" ]; then
-            mvn test -q 2>&1 || true
+            mvn test -q 2>&1 || TEST_EXIT_CODE=$?
         elif [ -f "build.gradle" ]; then
-            ./gradlew test 2>&1 || true
+            ./gradlew test 2>&1 || TEST_EXIT_CODE=$?
         fi
         ;;
     go)
-        go test ./... -v 2>&1 || true
+        go test ./... -v 2>&1 || TEST_EXIT_CODE=$?
         ;;
     *)
         echo "No test runner available for project type: $PROJECT_TYPE"
@@ -81,3 +87,5 @@ case $PROJECT_TYPE in
 esac
 
 echo "=== SANDBOX END ==="
+echo "=== SANDBOX TEST_EXIT_CODE: $TEST_EXIT_CODE ==="
+exit "$TEST_EXIT_CODE"

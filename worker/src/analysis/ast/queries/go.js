@@ -76,8 +76,8 @@ module.exports = [
     severity: 'CRITICAL',
     message: 'InsecureSkipVerify disables TLS certificate validation. Remove it for production.',
     query: `(keyed_element
-      (field_identifier) @key
-      (true) @target
+      (literal_element (identifier) @key)
+      (literal_element (true) @target)
       (#eq? @key "InsecureSkipVerify"))`,
   },
   {

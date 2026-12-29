@@ -378,7 +378,7 @@ export default function HistoryPage() {
               Showing {Math.min(filteredAnalyses.length, (currentPage - 1) * ITEMS_PER_PAGE + 1)}–{Math.min(filteredAnalyses.length, currentPage * ITEMS_PER_PAGE)} of {filteredAnalyses.length} evaluation records
             </span>
             {searchQuery && (
-              <span className="badge badge-brand" style={{ fontSize: '0.6875rem' }}>Filtered by: "{searchQuery}"</span>
+              <span className="badge badge-brand" style={{ fontSize: '0.6875rem' }}>Filtered by: &quot;{searchQuery}&quot;</span>
             )}
           </div>
           <div className="table-wrapper">
@@ -400,10 +400,9 @@ export default function HistoryPage() {
                   return (
                     <tr
                       key={analysis.id}
-                      style={{ cursor: 'pointer' }}
+                      style={{ cursor: 'pointer', '--i': idx }}
                       onClick={() => setSelectedAnalysis(analysis)}
                       className="stagger-item"
-                      style={{ '--i': idx }}
                     >
                       <td style={{ fontWeight: 600, color: 'var(--text-bright)' }}>{analysis.project}</td>
                       <td>

@@ -5,7 +5,7 @@
  * Extracts failure logs for retry cycles.
  */
 
-import { getInstallationOctokit } from '../../github-app';
+import { getInstallationOctokit } from '../../github-app.js';
 
 export class CIAgent {
     constructor(owner, repo, installationId) {

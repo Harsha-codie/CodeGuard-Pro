@@ -11,7 +11,7 @@
 import { execSync } from 'child_process';
 import { existsSync, readFileSync, readdirSync, statSync } from 'fs';
 import { join, relative, extname } from 'path';
-import { DockerSandbox } from './docker-sandbox';
+import { DockerSandbox } from './docker-sandbox.js';
 
 export class TestRunner {
     constructor(repoPath, options = {}) {
@@ -20,29 +20,57 @@ export class TestRunner {
         this.testFiles = [];
         this.useDocker = options.useDocker ?? true; // Docker by default
         this.sandbox = null;
+        this.diagnostics = {
+            status: 'pending',
+            sandboxed: false,
+            projectType: null,
+            testFiles: [],
+            command: null,
+            exitCode: null,
+            timedOut: false,
+            dependencyInstall: 'not-run',
+            rawOutputPreview: '',
+            errors: [],
+        };
     }
 
     /**
      * Discover project type, find test files, and run them
      */
     async discoverAndRun() {
+        this.diagnostics.status = 'running';
         // Step 1: Detect project type
         this.projectType = this._detectProjectType();
+        this.diagnostics.projectType = this.projectType;
         console.log(`[TestRunner] Detected project type: ${this.projectType}`);
 
         // Step 2: Discover test files
         this.testFiles = this._discoverTestFiles();
+        this.diagnostics.testFiles = [...this.testFiles];
         console.log(`[TestRunner] Found ${this.testFiles.length} test files`);
 
         if (this.testFiles.length === 0) {
             console.log('[TestRunner] No test files found, skipping test execution');
-            return { projectType: this.projectType, testFiles: [], totalTests: 0, passed: 0, failed: 0, failures: [], rawOutput: '' };
+            this.diagnostics.status = 'skipped';
+            return {
+                projectType: this.projectType,
+                testFiles: [],
+                totalTests: 0,
+                passed: 0,
+                failed: 0,
+                failures: [],
+                rawOutput: '',
+                sandboxed: false,
+                diagnostics: this.getDiagnostics(),
+            };
         }
 
         // Step 3: Try Docker sandbox first (safe), fall back to local
         if (this.useDocker && DockerSandbox.isAvailable()) {
             console.log('[TestRunner] Docker available — running tests in sandbox');
-            return this._runTestsInDocker();
+            const results = await this._runTestsInDocker();
+            results.diagnostics = this.getDiagnostics();
+            return results;
         }
 
         console.log('[TestRunner] Docker not available — running tests locally (⚠️ unsafe for untrusted repos)');
@@ -52,6 +80,7 @@ export class TestRunner {
 
         // Step 4: Run tests locally
         const results = await this._runTests();
+        results.diagnostics = this.getDiagnostics();
         return results;
     }
 
@@ -78,6 +107,10 @@ export class TestRunner {
             });
 
             const dockerResult = await this.sandbox.runTests(this.repoPath, this.projectType);
+            this.diagnostics.sandboxed = true;
+            this.diagnostics.exitCode = dockerResult.exitCode;
+            this.diagnostics.timedOut = dockerResult.timedOut;
+            this.diagnostics.rawOutputPreview = this._previewOutput(dockerResult.stdout + '\n' + dockerResult.stderr);
 
             result.rawOutput = dockerResult.stdout + '\n' + dockerResult.stderr;
 
@@ -89,6 +122,7 @@ export class TestRunner {
                     snippet: 'Container was killed after exceeding time limit',
                 });
                 result.failed = 1;
+                this.diagnostics.status = 'failed';
                 return result;
             }
 
@@ -97,14 +131,25 @@ export class TestRunner {
                 const allOutput = dockerResult.stdout + '\n' + dockerResult.stderr;
                 const lines = allOutput.split('\n');
                 result.failures = this._parseTestFailures(allOutput);
+                if (result.failures.length === 0) {
+                    result.failures.push({
+                        message: `Sandbox test command failed (exit ${dockerResult.exitCode}): ${this._previewOutput(allOutput)}`,
+                        file: '',
+                        line: 0,
+                        snippet: this._previewOutput(allOutput),
+                    });
+                }
                 result.failed = result.failures.length;
             }
 
+            this.diagnostics.status = result.failed > 0 ? 'failed' : 'passed';
             console.log(`[TestRunner] Docker sandbox: ${result.failures.length} failures detected`);
             return result;
 
         } catch (error) {
             console.warn(`[TestRunner] Docker sandbox failed: ${error.message}`);
+            this.diagnostics.sandboxed = false;
+            this.diagnostics.errors.push({ stage: 'docker', message: error.message });
             console.log('[TestRunner] Falling back to local execution');
 
             // Fallback to local
@@ -209,9 +254,7 @@ export class TestRunner {
                     /_test\.go$/,
                 ];
             default:
-                return [
-                    /test/i,
-                ];
+                return [];
         }
     }
 
@@ -220,6 +263,7 @@ export class TestRunner {
      */
     async _installDependencies() {
         try {
+            this.diagnostics.dependencyInstall = 'running';
             switch (this.projectType) {
                 case 'node':
                     console.log('[TestRunner] Installing Node.js dependencies...');
@@ -255,7 +299,10 @@ export class TestRunner {
                 default:
                     console.log('[TestRunner] Unknown project type, skipping dependency install');
             }
+            this.diagnostics.dependencyInstall = 'completed';
         } catch (error) {
+            this.diagnostics.dependencyInstall = 'failed';
+            this.diagnostics.errors.push({ stage: 'dependency-install', message: error.message });
             console.warn('[TestRunner] Dependency install warning:', error.message?.substring(0, 200));
             // Continue anyway — tests might still work
         }
@@ -281,7 +328,18 @@ export class TestRunner {
         }
 
         try {
-            const { command, env } = this._getTestCommand();
+            const testCommand = this._getTestCommand();
+            if (!testCommand) {
+                this.diagnostics.status = 'skipped';
+                this.diagnostics.errors.push({
+                    stage: 'test-command',
+                    message: `No supported test runner found for project type: ${this.projectType}`,
+                });
+                return result;
+            }
+
+            const { command, env } = testCommand;
+            this.diagnostics.command = command;
             console.log(`[TestRunner] Running: ${command}`);
 
             const output = execSync(command, {
@@ -293,6 +351,9 @@ export class TestRunner {
             });
 
             result.rawOutput = output;
+            this.diagnostics.exitCode = 0;
+            this.diagnostics.rawOutputPreview = this._previewOutput(output);
+            this.diagnostics.status = 'passed';
             console.log('[TestRunner] Tests passed successfully');
             return result;
 
@@ -300,10 +361,21 @@ export class TestRunner {
             // Test failures cause non-zero exit code
             const output = error.stdout?.toString() || error.stderr?.toString() || error.message || '';
             result.rawOutput = output;
+            this.diagnostics.exitCode = error.status ?? 1;
+            this.diagnostics.rawOutputPreview = this._previewOutput(output);
 
             // Parse failures from output
             result.failures = this._parseTestFailures(output);
+            if (result.failures.length === 0) {
+                result.failures.push({
+                    message: `Test command failed (exit ${this.diagnostics.exitCode}): ${this._previewOutput(output)}`,
+                    file: '',
+                    line: 0,
+                    snippet: this._previewOutput(output),
+                });
+            }
             result.failed = result.failures.length;
+            this.diagnostics.status = 'failed';
 
             console.log(`[TestRunner] ${result.failures.length} test failures detected`);
             return result;
@@ -331,15 +403,16 @@ export class TestRunner {
                 if (existsSync(join(this.repoPath, 'node_modules', '.bin', 'mocha'))) {
                     return { command: 'npx mocha --recursive 2>&1', env: {} };
                 }
-                return { command: 'npm test 2>&1', env: { CI: 'true' } };
+                return null;
             }
 
             case 'python':
-                // Try pytest first, fallback to unittest
-                return {
-                    command: 'python -m pytest -v --tb=short 2>&1 || python -m unittest discover -v 2>&1',
-                    env: {},
-                };
+                try {
+                    execSync('python -c "import pytest"', { stdio: 'ignore', timeout: 5000 });
+                    return { command: 'python -m pytest -v --tb=short 2>&1', env: {} };
+                } catch {
+                    return { command: 'python -m unittest discover -v 2>&1', env: {} };
+                }
 
             case 'java':
                 if (existsSync(join(this.repoPath, 'pom.xml'))) {
@@ -354,8 +427,20 @@ export class TestRunner {
                 return { command: 'go test ./... -v 2>&1', env: {} };
 
             default:
-                return { command: 'echo "No test runner configured" && exit 1', env: {} };
+                return null;
         }
+    }
+
+    getDiagnostics() {
+        return {
+            ...this.diagnostics,
+            testFiles: [...this.diagnostics.testFiles],
+            errors: this.diagnostics.errors.map((error) => ({ ...error })),
+        };
+    }
+
+    _previewOutput(output) {
+        return String(output || '').replace(/\s+/g, ' ').trim().slice(0, 1000);
     }
 
     /**

@@ -9,12 +9,19 @@
  */
 
 import { RepoHealerEngine } from '../../../lib/repo-healer/index';
+import { getServerSession } from 'next-auth';
+import { authOptions } from '../auth/[...nextauth]/route';
 
 export const maxDuration = 300; // 5 min max for serverless (Vercel)
 export const dynamic = 'force-dynamic';
 
 export async function POST(request) {
     try {
+        const session = await getServerSession(authOptions);
+        if (!session?.user?.githubId) {
+            return Response.json({ error: 'Unauthorized' }, { status: 401 });
+        }
+
         const body = await request.json();
         const { repo_url, team_name, leader_name } = body;
 
@@ -26,10 +33,18 @@ export async function POST(request) {
             );
         }
 
-        // Validate GitHub URL
-        if (!repo_url.includes('github.com')) {
+        // Validate GitHub URL before handing it to the clone pipeline.
+        let repoUrl;
+        try {
+            repoUrl = new URL(repo_url);
+        } catch {
+            repoUrl = null;
+        }
+
+        if (!repoUrl || !['github.com', 'www.github.com'].includes(repoUrl.hostname.toLowerCase()) ||
+            !/^\/[^/]+\/[^/]+\/?$/.test(repoUrl.pathname.replace(/\.git\/?$/, ''))) {
             return Response.json(
-                { error: 'Only GitHub repository URLs are supported' },
+                { error: 'Enter a valid GitHub repository URL such as https://github.com/owner/repository' },
                 { status: 400 }
             );
         }
@@ -46,12 +61,44 @@ export async function POST(request) {
 
         // Use Server-Sent Events for real-time progress
         const encoder = new TextEncoder();
+        let closed = false;
+        let heartbeatTimer = null;
         const stream = new ReadableStream({
             async start(controller) {
+                const safeEnqueue = (chunk) => {
+                    if (closed) return;
+                    try {
+                        controller.enqueue(encoder.encode(chunk));
+                    } catch {
+                        closed = true;
+                        if (heartbeatTimer) {
+                            clearInterval(heartbeatTimer);
+                            heartbeatTimer = null;
+                        }
+                    }
+                };
+                const safeClose = () => {
+                    if (heartbeatTimer) {
+                        clearInterval(heartbeatTimer);
+                        heartbeatTimer = null;
+                    }
+                    if (closed) return;
+                    closed = true;
+                    try {
+                        controller.close();
+                    } catch {
+                        // Stream already closed by client/runtime
+                    }
+                };
+
+                safeEnqueue(': repo-heal stream connected\n\n');
+                heartbeatTimer = setInterval(() => {
+                    safeEnqueue(': keep-alive\n\n');
+                }, 10000);
+
                 // Send progress events
                 engine.onProgress((event) => {
-                    const data = `data: ${JSON.stringify(event)}\n\n`;
-                    controller.enqueue(encoder.encode(data));
+                    safeEnqueue(`data: ${JSON.stringify(event)}\n\n`);
                 });
 
                 try {
@@ -59,17 +106,22 @@ export async function POST(request) {
                     const results = await engine.run();
 
                     // Send final results
-                    const finalEvent = `data: ${JSON.stringify({ stage: 'result', results })}\n\n`;
-                    controller.enqueue(encoder.encode(finalEvent));
-                    controller.close();
+                    safeEnqueue(`data: ${JSON.stringify({ stage: 'result', results: compactResultsForClient(results) })}\n\n`);
+                    safeClose();
                 } catch (error) {
-                    const errorEvent = `data: ${JSON.stringify({
+                    safeEnqueue(`data: ${JSON.stringify({
                         stage: 'error',
                         message: error.message,
-                        results: engine.results,
-                    })}\n\n`;
-                    controller.enqueue(encoder.encode(errorEvent));
-                    controller.close();
+                        results: compactResultsForClient(engine.results),
+                    })}\n\n`);
+                    safeClose();
+                }
+            },
+            cancel() {
+                closed = true;
+                if (heartbeatTimer) {
+                    clearInterval(heartbeatTimer);
+                    heartbeatTimer = null;
                 }
             },
         });
@@ -77,7 +129,8 @@ export async function POST(request) {
         return new Response(stream, {
             headers: {
                 'Content-Type': 'text/event-stream',
-                'Cache-Control': 'no-cache',
+                'Cache-Control': 'no-cache, no-transform',
+                'X-Accel-Buffering': 'no',
                 Connection: 'keep-alive',
             },
         });
@@ -89,6 +142,24 @@ export async function POST(request) {
             { status: 500 }
         );
     }
+}
+
+function compactResultsForClient(results) {
+    const issueLimit = 400;
+    const logLimit = 300;
+    const issues = Array.isArray(results?.issues) ? results.issues : [];
+    const logs = Array.isArray(results?.logs) ? results.logs : [];
+
+    return {
+        ...results,
+        issues: issues.slice(0, issueLimit),
+        issues_truncated: issues.length > issueLimit,
+        issues_total: issues.length,
+        issue_sample_limit: issueLimit,
+        issue_summary: results?.issue_summary || null,
+        logs: logs.slice(-logLimit),
+        logs_truncated: logs.length > logLimit,
+    };
 }
 
 /**

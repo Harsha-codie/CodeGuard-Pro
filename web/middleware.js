@@ -14,5 +14,6 @@ export const config = {
         '/rules/:path*',
         '/history/:path*',
         '/settings/:path*',
+        '/repo-heal/:path*',
     ],
 };

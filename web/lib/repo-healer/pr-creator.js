@@ -5,7 +5,7 @@
  * with structured body showing issues, fixes, and CI status.
  */
 
-import { getInstallationOctokit } from '../github-app';
+import { getInstallationOctokit } from '../github-app.js';
 
 export class PRCreator {
     constructor(owner, repo, installationId) {

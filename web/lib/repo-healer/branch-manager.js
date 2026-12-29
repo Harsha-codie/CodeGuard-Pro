@@ -7,7 +7,7 @@
  * - No direct git operations — all through GitHub API
  */
 
-import { getInstallationOctokit } from '../github-app';
+import { getInstallationOctokit } from '../github-app.js';
 
 export class BranchManager {
     constructor(owner, repo, installationId) {
@@ -81,6 +81,7 @@ export class BranchManager {
      */
     async commitFile(branchName, filePath, content, commitMessage) {
         const octokit = await this._getOctokit();
+        const normalizedFilePath = this._normalizeRepoPath(filePath);
 
         // Ensure commit message format
         if (!commitMessage.startsWith('[AI-AGENT]')) {
@@ -93,7 +94,7 @@ export class BranchManager {
             const { data } = await octokit.rest.repos.getContent({
                 owner: this.owner,
                 repo: this.repo,
-                path: filePath,
+                path: normalizedFilePath,
                 ref: branchName,
             });
             fileSha = data.sha;
@@ -105,7 +106,7 @@ export class BranchManager {
         const params = {
             owner: this.owner,
             repo: this.repo,
-            path: filePath,
+            path: normalizedFilePath,
             message: commitMessage,
             content: Buffer.from(content, 'utf-8').toString('base64'),
             branch: branchName,
@@ -118,7 +119,7 @@ export class BranchManager {
         const { data } = await octokit.rest.repos.createOrUpdateFileContents(params);
         const newSha = data.commit.sha;
 
-        console.log(`[BranchManager] Committed ${filePath} → ${newSha.substring(0, 7)}`);
+        console.log(`[BranchManager] Committed ${normalizedFilePath} → ${newSha.substring(0, 7)}`);
         return newSha;
     }
 
@@ -214,17 +215,22 @@ export class BranchManager {
      */
     async getFileContent(filePath, branchName) {
         const octokit = await this._getOctokit();
+        const normalizedFilePath = this._normalizeRepoPath(filePath);
         try {
             const { data } = await octokit.rest.repos.getContent({
                 owner: this.owner,
                 repo: this.repo,
-                path: filePath,
+                path: normalizedFilePath,
                 ref: branchName,
             });
             return Buffer.from(data.content, 'base64').toString('utf-8');
         } catch (error) {
-            console.error(`[BranchManager] Failed to get ${filePath}: ${error.message}`);
+            console.error(`[BranchManager] Failed to get ${normalizedFilePath}: ${error.message}`);
             return null;
         }
+    }
+
+    _normalizeRepoPath(filePath) {
+        return String(filePath || '').replace(/\\/g, '/').replace(/^\.\//, '');
     }
 }

@@ -67,9 +67,13 @@ async function initASTEngine() {
     const Parser = (await import('web-tree-sitter')).default;
     
     // Resolve web-tree-sitter location for WASM files
-    const { createRequire } = await import('module');
-    const require = createRequire(import.meta.url);
-    const webTSPath = require.resolve('web-tree-sitter');
+    const mod = await import('node:module');
+    const createRequireFn = mod.createRequire || mod.default?.createRequire;
+    if (typeof createRequireFn !== 'function') {
+      throw new Error('Node createRequire is unavailable in this runtime');
+    }
+    const req = createRequireFn(import.meta.url);
+    const webTSPath = req.resolve('web-tree-sitter');
     
     // Initialize WASM
     await Parser.init({
@@ -79,8 +83,8 @@ async function initASTEngine() {
     });
 
     // Load grammar loader and query registry using createRequire for CommonJS modules
-    grammarLoader = require(path.join(workerDir, 'src/analysis/ast/grammar-loader'));
-    queryRegistry = require(path.join(workerDir, 'src/analysis/ast/queries'));
+    grammarLoader = req(path.join(workerDir, 'src/analysis/ast/grammar-loader'));
+    queryRegistry = req(path.join(workerDir, 'src/analysis/ast/queries'));
 
     await grammarLoader.init();
 
@@ -112,6 +116,7 @@ async function initASTEngine() {
           }
 
           const violations = [];
+          const queryErrors = [];
           const lang = await grammarLoader.getLanguage(language);
           const lines = sourceCode.split('\n');
 
@@ -158,6 +163,11 @@ async function initASTEngine() {
             } catch (err) {
               // Log but don't fail the entire analysis
               console.warn(`[AST] Query failed for rule ${rule.id}: ${err.message}`);
+              queryErrors.push({
+                ruleId: rule.id,
+                ruleName: rule.name,
+                message: err.message,
+              });
             }
           }
 
@@ -168,6 +178,8 @@ async function initASTEngine() {
             language,
             astSupported: true,
             rulesChecked: queries.length,
+            rulesFailed: queryErrors.length,
+            queryErrors,
           };
         } catch (err) {
           console.error(`[AST] Parse error for ${filename}:`, err.message);
@@ -176,6 +188,7 @@ async function initASTEngine() {
             language,
             astSupported: true,
             error: err.message,
+            queryErrors: [],
           };
         }
       },

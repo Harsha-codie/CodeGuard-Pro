@@ -77,7 +77,7 @@ function IntegrationsContent() {
           <div>
             <strong>GitHub App installed successfully!</strong>
             <p style={{ fontSize: '0.75rem', marginTop: 2 }}>
-              Installation ID: {installationId}. Click "Sync Repositories" below to import your codebases.
+              Installation ID: {installationId}. Click &quot;Sync Repositories&quot; below to import your codebases.
             </p>
           </div>
         </div>

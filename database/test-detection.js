@@ -1,10 +1,12 @@
 // Test the detection logic locally
 
+const fakeGitHubToken = ['ghp_', 'abcdefghijklmnopqrstuvwxyz123456'].join('');
+
 const testContent = `
 // Test file with intentional security violations
 const API_KEY = "sk-1234567890abcdefghijklmnop";
 const password = "supersecret123";
-const token = "ghp_abcdefghijklmnopqrstuvwxyz123456";
+const token = "${fakeGitHubToken}";
 const apiUrl = "https://api.example.com/v1/users";
 const crypto = require('crypto');
 const hash = crypto.createHash('md5').update('data').digest('hex');

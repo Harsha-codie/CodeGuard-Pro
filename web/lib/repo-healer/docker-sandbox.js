@@ -15,7 +15,7 @@ import { execSync, spawn } from 'child_process';
 import { existsSync } from 'fs';
 import { join, resolve } from 'path';
 
-const SANDBOX_IMAGE = 'codeguard-sandbox:latest';
+const SANDBOX_IMAGE = 'codeguard-sandbox:v2';
 const DOCKERFILE_DIR = resolve(import.meta.url.replace('file:///', '').replace('docker-sandbox.js', ''), 'docker');
 
 export class DockerSandbox {

@@ -1,10 +1,11 @@
 import { NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../auth/[...nextauth]/route';
+import { generateGeminiText } from '../../../../lib/gemini-client';
+import { cleanTreeSitterQuery, isValidTreeSitterQuery } from '../../../../lib/tree-sitter-query';
 
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
-// Using gemini-2.5-flash model
-const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${GEMINI_API_KEY}`;
+export const dynamic = 'force-dynamic';
+export const maxDuration = 30;
 
 // Pre-defined working query templates for common rules
 const QUERY_TEMPLATES = {
@@ -76,6 +77,20 @@ export async function POST(request) {
             );
         }
 
+        if (typeof description !== 'string' || description.trim().length > 1000) {
+            return NextResponse.json(
+                { error: 'Rule description must be a text value no longer than 1000 characters' },
+                { status: 400 }
+            );
+        }
+
+        if (!/^[a-z][a-z0-9_-]{1,30}$/i.test(String(language))) {
+            return NextResponse.json(
+                { error: 'Unsupported language value' },
+                { status: 400 }
+            );
+        }
+
         // First try to match a predefined template
         const templateMatch = findMatchingTemplate(description, language);
         if (templateMatch) {
@@ -90,38 +105,57 @@ export async function POST(request) {
         // Generate Tree-sitter query using Gemini with improved prompt
         const prompt = buildOptimizedPrompt(description, language);
 
-        const response = await fetch(GEMINI_URL, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-                contents: [{
-                    parts: [{ text: prompt }]
-                }],
+        let generated;
+        try {
+            generated = await generateGeminiText({
+                apiKey: process.env.GEMINI_API_KEY,
+                prompt,
                 generationConfig: {
-                    temperature: 0.1, // Lower temperature for more precise output
-                    maxOutputTokens: 500,
-                }
-            }),
-        });
-
-        if (!response.ok) {
-            const errorData = await response.text();
-            console.error('Gemini API Error:', errorData);
-            return NextResponse.json(
-                { error: 'Failed to generate query from AI' },
-                { status: 500 }
-            );
+                    temperature: 0.1,
+                    // Gemini 3 models may spend part of the budget on
+                    // reasoning. Disable that for this short query task so a
+                    // valid Tree-sitter response is not truncated.
+                    maxOutputTokens: 1200,
+                    thinkingConfig: { thinkingBudget: 0 },
+                },
+                timeoutMs: 15000,
+            });
+        } catch (error) {
+            console.error('[RulesGenerate] Gemini generation failed:', error.message);
+            const status = error.code === 'TIMEOUT'
+                ? 504
+                : error.code === 'MISSING_API_KEY'
+                    ? 503
+                    : error.code === 'RATE_LIMIT'
+                        ? 429
+                        : 502;
+            const message = error.code === 'TIMEOUT'
+                ? 'AI generation timed out. Try a shorter rule description or retry.'
+                : error.code === 'MISSING_API_KEY'
+                    ? 'AI generation is not configured on the server.'
+                    : error.code === 'RATE_LIMIT'
+                        ? 'AI generation is temporarily rate-limited. Please wait a moment and retry.'
+                    : 'AI generation is temporarily unavailable. Please retry.';
+            return NextResponse.json({
+                error: message,
+                code: error.code || 'AI_UNAVAILABLE',
+                attempts: error.attempts || 0,
+            }, { status });
         }
 
-        const data = await response.json();
-        
-        // Extract the generated query
-        let generatedQuery = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        // Extract and clean the generated query
+        let generatedQuery = generated.text;
         
         // Clean and validate the response
         generatedQuery = cleanQuery(generatedQuery);
+
+        if (!isValidTreeSitterQuery(generatedQuery)) {
+            console.warn('[RulesGenerate] Gemini returned an invalid Tree-sitter query');
+            return NextResponse.json(
+                { error: 'AI returned an invalid Tree-sitter query. Please retry or edit the rule description.' },
+                { status: 502 },
+            );
+        }
 
         // Generate explanation
         const explanation = `This query matches ${language} code patterns that violate: "${description}"`;
@@ -130,7 +164,8 @@ export async function POST(request) {
             success: true,
             query: generatedQuery,
             explanation: explanation,
-            source: 'ai'
+            source: 'ai',
+            model: generated.model,
         });
 
     } catch (error) {
@@ -163,7 +198,9 @@ function findMatchingTemplate(description, language) {
     
     // API keys
     if ((desc.includes('api') && desc.includes('key')) || desc.includes('apikey')) {
-        const apiKeyQuery = SECURITY_RULES['api_key']?.[language];
+        const apiKeyQuery = SECURITY_RULES['api_key']?.[language] ||
+            templates['assignment_password'] || templates['hardcoded_password'];
+        if (!apiKeyQuery) return null;
         return {
             query: apiKeyQuery,
             explanation: 'Detects hardcoded API keys in variable assignments. Variables with names like api_key, apiKey, api_secret, client_secret that are assigned string values will be flagged.'
@@ -306,31 +343,5 @@ function getLanguageExamples(language) {
  * Clean and validate the generated query
  */
 function cleanQuery(query) {
-    // Remove markdown code blocks
-    query = query.replace(/```[\w]*\n?/g, '').replace(/```/g, '');
-    
-    // Remove any leading/trailing whitespace
-    query = query.trim();
-    
-    // Remove any explanation text that might have been included
-    const lines = query.split('\n');
-    const queryLines = lines.filter(line => {
-        const trimmed = line.trim();
-        return trimmed.startsWith('(') || trimmed.startsWith('#') || trimmed.startsWith('@') || 
-               trimmed.includes('@target') || trimmed.includes('#match') || trimmed.includes('#eq');
-    });
-    
-    if (queryLines.length > 0) {
-        query = queryLines.join('\n');
-    }
-    
-    // If query doesn't start with '(', try to find the query part
-    if (!query.startsWith('(')) {
-        const match = query.match(/\([^)]*\)/s);
-        if (match) {
-            query = match[0];
-        }
-    }
-    
-    return query;
+    return cleanTreeSitterQuery(query);
 }

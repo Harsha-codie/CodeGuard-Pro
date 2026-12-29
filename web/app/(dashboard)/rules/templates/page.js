@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   ShieldCheck, Search, Check, Sparkles, Filter,
@@ -76,11 +76,7 @@ export default function RuleTemplatesPage() {
   const [searchQuery, setSearchQuery]             = useState('');
   const [copiedQuery, setCopiedQuery]             = useState(false);
 
-  useEffect(() => {
-    fetchTemplates();
-  }, [selectedLanguage]);
-
-  const fetchTemplates = async () => {
+  const fetchTemplates = useCallback(async () => {
     try {
       const format = selectedLanguage !== 'all' ? 'generated' : 'abstract';
       const langParam = selectedLanguage !== 'all' ? `&language=${selectedLanguage}` : '';
@@ -96,7 +92,11 @@ export default function RuleTemplatesPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [selectedLanguage]);
+
+  useEffect(() => {
+    fetchTemplates();
+  }, [fetchTemplates]);
 
   const toggleTemplateSelection = (templateId, e) => {
     if (e) e.stopPropagation();
